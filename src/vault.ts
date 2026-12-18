@@ -18,6 +18,7 @@
  * Every function here is pure: it reads and returns values, and the
  * service worker (`background.ts`) decides what is stored where.
  */
+import type { FinanceData } from './finance-crypto';
 import type { PersonRecord } from './types';
 
 /** Bytes on a plain ArrayBuffer, the type WebCrypto and WebAuthn take. */
@@ -89,6 +90,8 @@ export interface Vault {
   data: Sealed;
   /** The email-to-code history (`code.ts`), sealed under the data key. Absent until the first code is minted. */
   codeHistory?: Sealed;
+  /** The branch file keys and the file names (`finance-crypto.ts`), sealed under the data key. Absent until the first key. */
+  finance?: Sealed;
   methods: UnlockMethod[];
 }
 
@@ -98,6 +101,8 @@ export interface Backup {
   version: 1;
   createdAt: string;
   data: Sealed;
+  /** The branch file keys and the file names. Absent in a backup made before branch finance (#4407), or with no key. */
+  finance?: Sealed;
   methods: UnlockMethod[];
 }
 
@@ -197,6 +202,21 @@ export async function sealList(rawDataKey: Bytes, people: PersonRecord[]): Promi
 export async function openList(rawDataKey: Bytes, sealed: Sealed): Promise<PersonRecord[]> {
   const plain = await open(await importAesKey(rawDataKey), sealed.iv, sealed.ct);
   return JSON.parse(new TextDecoder().decode(plain)) as PersonRecord[];
+}
+
+/** Encrypts the branch finance data under the data key, with a new IV. */
+export async function sealFinance(rawDataKey: Bytes, finance: FinanceData): Promise<Sealed> {
+  return seal(await importAesKey(rawDataKey), utf8(JSON.stringify(finance)));
+}
+
+/** Opens the branch finance data. A vault or backup with none gives no keys and no file names. */
+export async function openFinance(rawDataKey: Bytes, sealed: Sealed | undefined): Promise<FinanceData> {
+  if (!sealed) {
+    return { keys: [], fileNames: {} };
+  }
+  const plain = await open(await importAesKey(rawDataKey), sealed.iv, sealed.ct);
+  const value = JSON.parse(new TextDecoder().decode(plain)) as Partial<FinanceData>;
+  return { keys: Array.isArray(value.keys) ? value.keys : [], fileNames: value.fileNames && typeof value.fileNames === 'object' ? value.fileNames : {} };
 }
 
 /** Encrypts the email-to-code history under the data key, with a new IV. */
@@ -431,12 +451,13 @@ export async function openWithSecret(
  * leaves the PC that made it, so a wrapped copy for it would open nothing
  * on another PC.
  */
-export async function makeBackup(rawDataKey: Bytes, methods: UnlockMethod[], people: PersonRecord[], now: Date): Promise<string> {
+export async function makeBackup(rawDataKey: Bytes, methods: UnlockMethod[], people: PersonRecord[], now: Date, finance?: FinanceData): Promise<string> {
   const backup: Backup = {
     format: 'zt-backup',
     version: 1,
     createdAt: now.toISOString(),
     data: await sealList(rawDataKey, people),
+    ...(finance && (finance.keys.length > 0 || Object.keys(finance.fileNames).length > 0) ? { finance: await sealFinance(rawDataKey, finance) } : {}),
     methods: methods.filter((m) => !(m.type === 'passkey' && m.kind === 'platform')),
   };
   return JSON.stringify(backup, null, 2) + '\n';
@@ -465,6 +486,11 @@ export function parseBackup(text: string): Backup {
 
 /** Opens a backup with one secret and returns the list it holds. */
 export async function openBackup(backup: Backup, secret: Secret): Promise<PersonRecord[]> {
+  return (await openBackupWithFinance(backup, secret)).people;
+}
+
+/** Opens a backup with one secret and returns the list and the branch finance data it holds. */
+export async function openBackupWithFinance(backup: Backup, secret: Secret): Promise<{ people: PersonRecord[]; finance: FinanceData }> {
   const { rawDataKey } = await openWithSecret(backup.methods, secret);
-  return openList(rawDataKey, backup.data);
+  return { people: await openList(rawDataKey, backup.data), finance: await openFinance(rawDataKey, backup.finance) };
 }

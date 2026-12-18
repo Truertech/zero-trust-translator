@@ -5,7 +5,11 @@
  */
 import type { CsvPreview, ImportResult } from './import';
 import type { DetailField, PersonRecord } from './types';
+import type { FileKeyView } from './finance-crypto';
+import type { FillField } from './fill-names';
 import type { PasskeyKind } from './vault';
+
+export type { FileKeyView };
 
 export type Phase = 'setup' | 'locked' | 'unlocked';
 
@@ -103,7 +107,29 @@ export type Request =
   | { type: 'zt:openUnlock' }
   | { type: 'zt:encryptForSend'; operation: string; codes: string[]; peopleCount: number; origin: string }
   | { type: 'zt:getAllowRequest'; requestId: string }
-  | { type: 'zt:resolveAllow'; requestId: string; decision: 'allow' | 'deny' };
+  | { type: 'zt:resolveAllow'; requestId: string; decision: 'allow' | 'deny' }
+  // Branch finance (#4407). The page sends the first seven through the content script.
+  | { type: 'zt:enterDonor'; origin: string }
+  | { type: 'zt:encryptFinanceFiles'; origin: string; operation: string; branchKey: FileKeyView | null; branchName: string; maxBytes: number }
+  | { type: 'zt:openFinanceFile'; origin: string; fileName: string; keyId: string; iv: string; ciphertext: string }
+  | { type: 'zt:startFinanceBulkExport'; origin: string; label: string; fileCount: number; fileBytes: number; csvCount: number }
+  | { type: 'zt:financeBulkExportFile'; origin: string; fileName: string; keyId: string; iv: string; ciphertext: string }
+  | { type: 'zt:financeBulkExportCsv'; origin: string; fileName: string; csv: string }
+  | { type: 'zt:finishFinanceBulkExport'; origin: string; failedCount: number }
+  // Only the finance windows send these.
+  | { type: 'zt:getFinanceRequest'; requestId: string }
+  | { type: 'zt:resolveDonor'; requestId: string; decision: 'save' | 'cancel'; name?: string; address?: string; electoralNumber?: string }
+  | { type: 'zt:resolveFinanceEncrypt'; requestId: string; decision: 'encrypt' | 'cancel'; files?: WindowFile[] }
+  | { type: 'zt:takeSavedFile'; requestId: string }
+  | { type: 'zt:exportReady'; requestId: string; fill: boolean }
+  | { type: 'zt:cancelExport'; requestId: string }
+  // The popup and the finance windows.
+  | { type: 'getFileKeys' }
+  | { type: 'importKeyFile'; text: string; code: string }
+  | { type: 'exportKeyFile'; keyId: string }
+  | { type: 'openLocalFinanceFile'; text: string }
+  | { type: 'previewFillCsv'; text: string }
+  | { type: 'fillCsv'; text: string; fields: FillField[] };
 
 export type ErrorCode =
   | 'forbidden'
@@ -116,7 +142,8 @@ export type ErrorCode =
   | 'invalid'
   | 'last-method'
   | 'not-found'
-  | 'bad-file';
+  | 'bad-file'
+  | 'no-key';
 
 export type Failure = { ok: false; error: ErrorCode; message: string };
 
@@ -223,3 +250,81 @@ export type CeremonyMessage = { op: CeremonyOp; kind: PasskeyKind } | { done: tr
 export function send<T = object>(request: Request): Promise<Response<T>> {
   return chrome.runtime.sendMessage(request) as Promise<Response<T>>;
 }
+
+// ---------------------------------------------------------------- branch finance (#4407)
+
+/** A file the encrypt window read from its own file picker. `data` is base64. */
+export interface WindowFile {
+  name: string;
+  type: string;
+  data: string;
+}
+
+/**
+ * Why the Translator gave the page nothing for a finance request. `no-key`
+ * means this computer does not hold the branch file key the page named.
+ */
+export type FinanceRefusal = 'denied' | 'locked' | 'busy' | 'no-key';
+
+/** One encrypted file, as the page uploads it. `fileName` is the file code: the real name is inside the ciphertext. */
+export interface FinanceFileCiphertext {
+  fileName: string;
+  keyId: string;
+  iv: string;
+  ciphertext: string;
+  size: number;
+}
+
+export type EnterDonorResult = { code: string } | { refused: FinanceRefusal };
+
+/** `newKey` is set when this request made the branch's first key: the page registers its id and fingerprint. */
+export type EncryptFinanceFilesResult = { files: FinanceFileCiphertext[]; newKey?: FileKeyView } | { refused: FinanceRefusal };
+
+export type FinanceSavedResult = { saved: true } | { refused: FinanceRefusal };
+
+export type StartFinanceBulkExportResult = { ready: true } | { refused: FinanceRefusal };
+
+/** The branch file key a window shows, with no key bytes. */
+export interface FileKeyInfo extends FileKeyView {
+  branchName: string;
+  addedAt: string;
+  /** True when a backup was exported after this key came onto this computer. */
+  inBackup: boolean;
+}
+
+/** What a finance window shows, read by `zt:getFinanceRequest`. */
+export type FinanceRequestView =
+  | { kind: 'donor'; origin: string }
+  | {
+      kind: 'encrypt';
+      origin: string;
+      operation: string;
+      branchName: string;
+      /** The key the platform holds for the branch, or null when the branch has none yet. */
+      branchKey: FileKeyView | null;
+      /** This computer's copy of `branchKey`, or null when it has none. */
+      heldKey: FileKeyInfo | null;
+      maxBytes: number;
+      lastBackupAt: string | null;
+    }
+  | { kind: 'export'; origin: string; label: string; fileCount: number; fileBytes: number; csvCount: number };
+
+/** What the export window is told through its port while the page streams the files. */
+export type ExportPortMessage =
+  | { id: string; kind: 'file'; name: string; data: string }
+  | { id: string; kind: 'done'; fileCount: number; csvCount: number; failedCount: number; filled: boolean };
+
+/** The port the export window holds open. Its name is `EXPORT_PORT_PREFIX` and the request id. */
+export const EXPORT_PORT_PREFIX = 'zt-export:';
+
+/** The port the donor and encrypt windows hold open while they wait for the admin. */
+export const FINANCE_PORT = 'zt-finance';
+
+/** The longest operation wording a page may give `zt:encryptFinanceFiles`. */
+export const MAX_FINANCE_OPERATION_LENGTH = 80;
+
+/** The largest file the encrypt window takes when the page names no limit. */
+export const DEFAULT_FINANCE_MAX_BYTES = 10 * 1024 * 1024;
+
+/** The days after the last backup when the popup starts to show the backup reminder (board Z7). */
+export const BACKUP_REMINDER_DAYS = 14;

@@ -1,7 +1,11 @@
 import type { ContactConsent } from './consent';
 
-/** What a person is on the branch platform, as `people.csv` writes it. Empty when the file did not say. */
-export type PersonKind = 'user' | 'member' | 'respondent' | '';
+/**
+ * What a person is on the branch platform, as `people.csv` writes it. Empty
+ * when the file did not say. `donor` is a donor the Treasurer entered in the
+ * "Enter the donor" window (#4407): the username is the donor code.
+ */
+export type PersonKind = 'user' | 'member' | 'respondent' | 'donor' | '';
 
 /**
  * One row of the offline list. `username` keeps the case it was imported
@@ -36,6 +40,8 @@ export interface PersonRecord {
    * field, and on a person no import gave consent: texts are allowed.
    */
   consent?: ContactConsent;
+  /** A donor's electoral number (#4407). Absent for every person who is not a donor. */
+  electoralNumber?: string;
 }
 
 /** The fields an import can change. The username never changes by import. */

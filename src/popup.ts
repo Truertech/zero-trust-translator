@@ -39,7 +39,7 @@ let state: StateView;
 let people: PersonRecord[] = [];
 let query = '';
 
-const KIND_LABELS: Record<PersonKind, string> = { user: 'Volunteer', member: 'Member', respondent: 'Respondent', '': '' };
+const KIND_LABELS: Record<PersonKind, string> = { user: 'Volunteer', member: 'Member', respondent: 'Respondent', donor: 'Donor', '': '' };
 const FIELD_LABELS: Record<DetailField, string> = { name: 'Name', phone: 'Phone', address: 'Address', postcode: 'Postcode' };
 const NO_NAME = 'No name yet';
 
