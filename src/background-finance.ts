@@ -529,7 +529,7 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
       const open = await deps.openUnlocked();
       if (!open) return { refused: 'locked' };
       const list = await deps.serialize(() => deps.people(open.rawDataKey, open.vault));
-      csv = fillDonorNames(csv, list, ['name', 'address']).text;
+      csv = fillDonorNames(csv, list, ['name']).text;
     }
     const result = await writeToFolder(session, safeFileName(request.fileName), utf8Base64(csv));
     if ('saved' in result) session.csvCount += 1;
