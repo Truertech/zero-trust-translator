@@ -80,18 +80,22 @@ function main() {
   bundle('popup.ts', 'popup.js');
   bundle('unlock.ts', 'unlock.js');
   bundle('allow.ts', 'allow.js');
+  bundle('donor.ts', 'donor.js');
+  bundle('encrypt.ts', 'encrypt.js');
+  bundle('saved.ts', 'saved.js');
+  bundle('export.ts', 'export.js');
 
   const manifestJson = buildManifest();
   writeFileSync(join(outDir, 'manifest.json'), manifestJson);
   const { version } = JSON.parse(manifestJson);
 
   const files = [{ name: 'manifest.json', data: Buffer.from(manifestJson) }];
-  for (const name of ['background.js', 'content.js', 'options.js', 'popup.js', 'unlock.js', 'allow.js']) {
+  for (const name of ['background.js', 'content.js', 'options.js', 'popup.js', 'unlock.js', 'allow.js', 'donor.js', 'encrypt.js', 'saved.js', 'export.js']) {
     files.push({ name, data: readFileSync(join(outDir, name)) });
   }
   // The pages hold the only remote addresses (the source and release
   // links), so `check-no-network.mjs` can refuse every URL in a bundle.
-  for (const name of ['options.css', 'options.html', 'popup.css', 'popup.html', 'unlock.html', 'allow.html']) {
+  for (const name of ['options.css', 'options.html', 'popup.css', 'popup.html', 'unlock.html', 'allow.html', 'donor.html', 'encrypt.html', 'saved.html', 'export.html']) {
     const data = Buffer.from(readFileSync(join(ROOT, 'src', name), 'utf8').replaceAll('__VERSION__', version));
     writeFileSync(join(outDir, name), data);
     files.push({ name, data });

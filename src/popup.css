@@ -200,3 +200,20 @@ a:hover { color: #0B4F49; }
 .allow-op { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1.5px solid #0F766E; border-radius: 10px; background: #E6F4F1; color: #0B5A54; font-size: 15px; font-weight: 600; }
 .allow-count { display: flex; justify-content: space-between; font-size: 14px; }
 .allow .actions .btn { flex: 1; height: 46px; }
+
+/* Branch finance (#4407): the donor, encrypt, saved and export windows, and the popup key screens. */
+.allow .body .f input { height: 38px; }
+.fin-warn { display: flex; flex-direction: column; gap: 2px; }
+.fin-warn b { font-size: 12px; }
+.fin-warn .link { align-self: flex-start; font-size: 12px; margin-top: 4px; }
+.fin-files { display: flex; flex-direction: column; gap: 6px; }
+.fin-files:empty { display: none; }
+.fin-import { display: flex; flex-direction: column; gap: 10px; }
+.fin-check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.fin-saved { height: auto; min-height: 120px; padding: 24px 20px; justify-content: center; }
+.fin-saved .fin-name { font-size: 12px; color: #57606A; margin-top: 2px; word-break: break-all; }
+.remind { margin: 12px 16px 0; padding: 10px 12px; border-radius: 10px; background: #FDECEA; color: #8A1F17; border: 1px solid #F1C9C5; display: flex; gap: 10px; align-items: center; }
+.remind .t { flex: 1; font-size: 12px; font-weight: 600; line-height: 1.4; }
+.remind .btn { height: 30px; flex: none; border-color: #B42318; color: #B42318; }
+.yes { color: #0B4F49; font-weight: 600; }
+.no { color: #B42318; font-weight: 600; }

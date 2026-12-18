@@ -240,7 +240,8 @@ function touchesMarkers(mutations: MutationRecord[]): boolean {
 }
 
 /**
- * `zt:listCodes`, `zt:encryptForSend` and `zt:openUnlock`: the page cannot call
+ * `zt:listCodes`, `zt:encryptForSend`, `zt:openUnlock` and the branch
+ * finance requests (`PAGE_REQUEST_TYPES`): the page cannot call
  * `chrome.runtime.sendMessage` itself (only an extension's own scripts can),
  * so it asks by `window.postMessage` and this script relays the one request
  * to the service worker and the one answer back. `origin` is added here,
@@ -249,6 +250,20 @@ function touchesMarkers(mutations: MutationRecord[]): boolean {
  */
 const PAGE_MESSAGE_SOURCE = 'zero-trust-translator-page';
 const EXTENSION_MESSAGE_SOURCE = 'zero-trust-translator-extension';
+
+/** The requests a page may make. The branch finance requests are RestoreMemberEngagement #4407. */
+const PAGE_REQUEST_TYPES: ReadonlySet<string> = new Set([
+  'zt:listCodes',
+  'zt:encryptForSend',
+  'zt:openUnlock',
+  'zt:enterDonor',
+  'zt:encryptFinanceFiles',
+  'zt:openFinanceFile',
+  'zt:startFinanceBulkExport',
+  'zt:financeBulkExportFile',
+  'zt:financeBulkExportCsv',
+  'zt:finishFinanceBulkExport',
+]);
 
 interface PageRequestEnvelope {
   source: typeof PAGE_MESSAGE_SOURCE;
@@ -264,7 +279,7 @@ function isPageRequestEnvelope(data: unknown): data is PageRequestEnvelope {
     typeof value.requestId === 'string' &&
     !!value.request &&
     typeof value.request === 'object' &&
-    (value.request.type === 'zt:listCodes' || value.request.type === 'zt:encryptForSend' || value.request.type === 'zt:openUnlock')
+    PAGE_REQUEST_TYPES.has(value.request.type)
   );
 }
 

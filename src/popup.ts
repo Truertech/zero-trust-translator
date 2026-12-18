@@ -6,7 +6,9 @@
 import { isRefCode } from './code';
 import { consentChanges, countMatches, isBackupText, nbIdChanges, type CsvPreview, type ImportResult, type NbPlan } from './import';
 import { consentLabel } from './consent';
-import { PASSWORD_LOCKOUT_MS, type SecretMessage, type StateView } from './messages';
+import { FILL_FIELDS, FILL_FIELD_LABELS, filledFileName, type FillCounts, type FillField, type FillResult } from './fill-names';
+import { backupIsDue, backupWarning, keyFileImportForm, keyRow, saveBytes } from './finance-ui';
+import { PASSWORD_LOCKOUT_MS, type FileKeyInfo, type SecretMessage, type StateView } from './messages';
 import { passwordForm } from './password-form';
 import { searchPeople } from './store';
 import { DETAIL_FIELDS, nbIdOf, type DetailField, type PersonKind, type PersonRecord, usernameKey } from './types';
@@ -26,6 +28,7 @@ import {
   passkeySecret,
   passkeys,
   peopleLabel,
+  plural,
   saveFile,
   svg,
   withCeremony,
@@ -478,6 +481,7 @@ async function showMain(): Promise<void> {
         h('button', { class: 'btn', type: 'button', style: 'height:32px;padding:0 10px', testid: 'zt-lock', onclick: () => void lockNow() }, svg('lock', 14, 2.2), 'Lock'),
       ),
       privacyBanner(),
+      backupReminder(),
       h(
         'div',
         { class: 'tools' },
@@ -489,6 +493,12 @@ async function showMain(): Promise<void> {
         { class: 'row2' },
         h('button', { class: 'btn', type: 'button', testid: 'zt-import', onclick: () => showImportChoose() }, svg('upload'), 'Import'),
         h('button', { class: 'btn', type: 'button', testid: 'zt-export', onclick: () => void startExport() }, svg('download'), 'Export backup'),
+      ),
+      h(
+        'div',
+        { class: 'row2' },
+        h('button', { class: 'btn', type: 'button', testid: 'zt-file-keys', onclick: () => void showFileKeys() }, svg('key'), 'File keys'),
+        h('button', { class: 'btn', type: 'button', testid: 'zt-fill-names', onclick: () => showFillChoose() }, svg('fileLock'), 'Fill in names'),
       ),
       h('div', { class: 'counts' }, count, h('span', { testid: 'zt-last-backup' }, lastBackup)),
       list,
@@ -505,6 +515,7 @@ function showEmpty(): void {
       { class: 'screen tint', testid: 'zt-empty' },
       brandHeader(h('span', { class: 'chip' }, `v${state.version}`)),
       privacyBanner(),
+      backupReminder(),
       h(
         'div',
         { class: 'empty' },
@@ -760,10 +771,6 @@ function showImportChoose(message = ''): void {
       ),
     ),
   );
-}
-
-function plural(count: number, one: string, many: string): string {
-  return count === 1 ? `1 ${one}` : `${count} ${many}`;
 }
 
 function showNbPreview(fileName: string, text: string, preview: Extract<CsvPreview, { kind: 'nationbuilder' }>, fields: DetailField[]): void {
@@ -1149,6 +1156,187 @@ function showExport(): void {
   );
 }
 
+// ---------------------------------------------------------------- branch finance (#4407)
+
+/** Board Z7: shown while the list is unlocked and the last backup is missing or old. It has no close control. */
+function backupReminder(): HTMLElement | false {
+  if (!backupIsDue(state.settings.lastBackupAt, state.now)) {
+    return false;
+  }
+  const last = state.settings.lastBackupAt ? `Last backup ${formatDate(state.settings.lastBackupAt)}.` : 'No backup yet.';
+  return h(
+    'div',
+    { class: 'remind', role: 'alert', testid: 'zt-backup-reminder' },
+    svg('warning', 18),
+    h('div', { class: 't' }, `Back up your list. ${last} Without a backup, nobody can open the branch finance files if this computer is lost.`),
+    h('button', { class: 'btn', type: 'button', testid: 'zt-backup-reminder-export', onclick: () => void startExport() }, 'Export backup'),
+  );
+}
+
+/** Boards F5 and F6: the branch file keys on this computer. */
+async function showFileKeys(message = ''): Promise<void> {
+  const { keys, lastBackupAt } = await call<{ keys: FileKeyInfo[]; lastBackupAt: string | null }>({ type: 'getFileKeys' });
+  const error = h('p', { class: 'err', role: 'alert', testid: 'zt-file-keys-error', style: 'margin:0' }, message);
+  const openInput = h('input', { type: 'file', testid: 'zt-open-local-file', class: 'hidden' });
+  openInput.addEventListener('change', () => {
+    const file = openInput.files?.[0];
+    if (!file) return;
+    void (async () => {
+      error.textContent = '';
+      try {
+        const opened = await call<{ file: { name: string; type: string; data: string } }>({ type: 'openLocalFinanceFile', text: await file.text() });
+        saveBytes(opened.file.name, opened.file.data, opened.file.type);
+      } catch (caught) {
+        error.textContent = messageOf(caught);
+      }
+    })();
+  });
+  const keyBlock = (key: FileKeyInfo): HTMLElement =>
+    h(
+      'div',
+      { class: 'fin-key', testid: 'zt-file-key', 'data-key-id': key.keyId },
+      keyRow('Key', `${key.keyId} · ${key.fingerprint}`),
+      key.branchName !== '' && keyRow('Branch', key.branchName),
+      h('div', { class: 'ro' }, h('span', {}, 'In your backup'), h('span', { class: key.inBackup ? 'yes' : 'no', testid: 'zt-file-key-in-backup' }, key.inBackup ? 'Yes' : 'No')),
+      h('button', { class: 'btn', type: 'button', testid: 'zt-export-key-file', onclick: () => void startKeyFileExport(key) }, svg('download'), 'Export key file'),
+    );
+  show(
+    h(
+      'div',
+      { class: 'screen', testid: 'zt-file-keys-screen' },
+      bar('Branch file keys', () => void showMain()),
+      h(
+        'div',
+        { class: 'body' },
+        keys.length === 0
+          ? h('div', { class: 'note', testid: 'zt-no-file-keys' }, svg('info', 18), h('span', {}, 'This computer has no branch file key yet. The first receipt you encrypt makes one, or import one below.'))
+          : h('div', { class: 'fin-files' }, ...keys.map(keyBlock)),
+        backupWarning(lastBackupAt, () => void startExport()),
+        h('button', { class: 'btn', type: 'button', testid: 'zt-open-local', onclick: () => openInput.click() }, svg('file'), 'Open an encrypted file from this computer'),
+        openInput,
+        h('div', { class: 'sect' }, 'Import key file'),
+        keyFileImportForm(() => void showFileKeys()),
+        h('button', { class: 'btn', type: 'button', testid: 'zt-import-backup-key', onclick: () => showImportChoose() }, svg('upload'), 'Import a backup that has the key'),
+        error,
+      ),
+    ),
+  );
+}
+
+async function startKeyFileExport(key: FileKeyInfo): Promise<void> {
+  await refreshState();
+  if (checkIsRecent(state)) {
+    await exportKeyFile(key);
+  } else {
+    showReauth(() => void exportKeyFile(key));
+  }
+}
+
+/** Saves the `.ztkey` file and shows its code once. The code goes to the other admin by a different way from the file. */
+async function exportKeyFile(key: FileKeyInfo): Promise<void> {
+  let exported: { fileName: string; text: string; code: string };
+  try {
+    exported = await call<{ fileName: string; text: string; code: string }>({ type: 'exportKeyFile', keyId: key.keyId });
+  } catch (caught) {
+    await showFileKeys(messageOf(caught));
+    return;
+  }
+  saveFile(exported.fileName, exported.text);
+  show(
+    h(
+      'div',
+      { class: 'screen', testid: 'zt-key-file-code' },
+      bar('Key file code', () => void showFileKeys()),
+      h(
+        'div',
+        { class: 'body' },
+        h('div', { class: 'done' }, h('div', { class: 'c' }, svg('check', 18, 2.4)), h('div', { class: 't' }, 'Key file saved to Downloads')),
+        h('div', { class: 'fname mono' }, exported.fileName),
+        h('div', { class: 'label' }, 'Key file code'),
+        h('div', { class: 'codes' }, ...recoveryCodeGroups(exported.code).map((group) => h('div', { class: 'g mono', testid: 'zt-key-file-code-group' }, group))),
+        h('div', { class: 'note warn' }, svg('warning', 18), h('span', {}, 'This code is shown once. Give it to the other admin in person or by phone, never in the same message as the file.')),
+      ),
+      h('div', { class: 'actions' }, h('button', { class: 'btn pri', type: 'button', testid: 'zt-key-file-done', onclick: () => void showFileKeys() }, 'Done')),
+    ),
+  );
+}
+
+/** Board Z6: choose a CSV report with donor codes. */
+function showFillChoose(message = ''): void {
+  const error = h('p', { class: 'err', role: 'alert', testid: 'zt-fill-error', style: 'margin:0' }, message);
+  const input = h('input', { type: 'file', accept: '.csv,text/csv', testid: 'zt-fill-file', class: 'hidden' });
+  input.addEventListener('change', () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    void (async () => {
+      const text = await file.text();
+      try {
+        const { counts } = await call<{ counts: FillCounts }>({ type: 'previewFillCsv', text });
+        showFillPreview(file.name, text, counts);
+      } catch (caught) {
+        showFillChoose(messageOf(caught));
+      }
+    })();
+  });
+  show(
+    h(
+      'div',
+      { class: 'screen', testid: 'zt-fill' },
+      bar('Fill in names', () => void showMain()),
+      h(
+        'div',
+        { class: 'body' },
+        h('p', { style: 'margin:0;font-size:13px;color:#454B54' }, 'Choose a CSV report from the platform. The Translator writes a copy with the donor names from the list on this computer. Nothing is sent anywhere.'),
+        h('button', { class: 'drop', type: 'button', testid: 'zt-fill-choose', onclick: () => input.click() }, svg('upload', 22), h('div', { class: 'h' }, 'Choose CSV file')),
+        input,
+        error,
+      ),
+    ),
+  );
+}
+
+function showFillPreview(fileName: string, text: string, counts: FillCounts): void {
+  const error = h('p', { class: 'err', role: 'alert', style: 'margin:0' });
+  const boxes = new Map<FillField, HTMLInputElement>(
+    FILL_FIELDS.map((field) => [field, h('input', { type: 'checkbox', checked: field === 'name', testid: `zt-fill-field-${field}` })]),
+  );
+  const save = h('button', { class: 'btn pri', type: 'button', testid: 'zt-fill-save', disabled: counts.foundCount === 0 }, svg('download'), 'Save filled copy');
+  save.addEventListener('click', () => {
+    void (async () => {
+      save.disabled = true;
+      try {
+        const fields = FILL_FIELDS.filter((field) => boxes.get(field)!.checked);
+        const { result } = await call<{ result: FillResult }>({ type: 'fillCsv', text, fields });
+        saveFile(filledFileName(fileName), result.text, 'text/csv');
+        await showMain();
+      } catch (caught) {
+        error.textContent = messageOf(caught);
+        save.disabled = false;
+      }
+    })();
+  });
+  show(
+    h(
+      'div',
+      { class: 'screen', testid: 'zt-fill-preview' },
+      bar('Fill in names', () => showFillChoose()),
+      h(
+        'div',
+        { class: 'body' },
+        h('div', { class: 'filebox' }, svg('file', 18), h('span', { class: 'nm' }, fileName)),
+        h('div', { class: 'ln rule' }, h('span', {}, 'Donor codes in the file'), h('span', { testid: 'zt-fill-code-count' }, String(counts.codeCount))),
+        h('div', { class: 'ln' }, h('span', {}, 'Found in your list'), h('span', { testid: 'zt-fill-found-count' }, String(counts.foundCount))),
+        h('div', { class: 'ln' }, h('span', {}, 'Not in your list'), h('span', { testid: 'zt-fill-missing-count' }, String(counts.notFoundCount))),
+        counts.notFoundCount > 0 && h('div', { class: 'note warn' }, svg('warning', 18), h('span', {}, 'A code that is not in your list stays as the code. Import a backup from the admin who entered those donors.')),
+        h('div', { class: 'label' }, 'Fill in'),
+        h('div', { class: 'fields' }, ...FILL_FIELDS.map((field) => h('label', {}, boxes.get(field)!, FILL_FIELD_LABELS[field]))),
+        error,
+      ),
+      h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', onclick: () => void showMain() }, 'Cancel'), save),
+    ),
+  );
+}
+
 // ---------------------------------------------------------------- start
 
 function route(): void {
@@ -1161,6 +1349,13 @@ function route(): void {
     }
   } else if (state.phase === 'locked') {
     showLock();
+  } else if (location.hash === '#export') {
+    // The finance windows open the popup page in a tab at `#export` (Back up now) and `#import`.
+    history.replaceState(null, '', location.pathname);
+    void startExport();
+  } else if (location.hash === '#import') {
+    history.replaceState(null, '', location.pathname);
+    showImportChoose();
   } else {
     void showMain();
   }

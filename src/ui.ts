@@ -96,6 +96,11 @@ export function autoLockLabel(minutes: number): string {
   return `${minutes} min`;
 }
 
+/** `1 file`, `3 files`. */
+export function plural(count: number, one: string, many: string): string {
+  return count === 1 ? `1 ${one}` : `${count} ${many}`;
+}
+
 export function peopleLabel(count: number): string {
   return count === 1 ? '1 person' : `${count} people`;
 }
