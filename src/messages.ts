@@ -108,8 +108,9 @@ export type Request =
   | { type: 'zt:encryptForSend'; operation: string; codes: string[]; peopleCount: number; origin: string }
   | { type: 'zt:getAllowRequest'; requestId: string }
   | { type: 'zt:resolveAllow'; requestId: string; decision: 'allow' | 'deny' }
-  // Branch finance (#4407). The page sends the first seven through the content script.
-  | { type: 'zt:enterDonor'; origin: string }
+  // Branch finance (#4407). The page sends the first eight through the content script.
+  | { type: 'zt:enterDonor'; origin: string; operation?: string }
+  | { type: 'zt:pickDonor'; origin: string; operation?: string }
   | { type: 'zt:encryptFinanceFiles'; origin: string; operation: string; branchKey: FileKeyView | null; branchName: string; maxBytes: number }
   | { type: 'zt:openFinanceFile'; origin: string; fileName: string; keyId: string; iv: string; ciphertext: string }
   | { type: 'zt:startFinanceBulkExport'; origin: string; label: string; fileCount: number; fileBytes: number; csvCount: number }
@@ -119,6 +120,7 @@ export type Request =
   // Only the finance windows send these.
   | { type: 'zt:getFinanceRequest'; requestId: string }
   | { type: 'zt:resolveDonor'; requestId: string; decision: 'save' | 'cancel'; name?: string; address?: string; electoralNumber?: string }
+  | { type: 'zt:resolvePickDonor'; requestId: string; decision: 'pick' | 'cancel'; code?: string }
   | { type: 'zt:resolveFinanceEncrypt'; requestId: string; decision: 'encrypt' | 'cancel'; files?: WindowFile[] }
   | { type: 'zt:takeSavedFile'; requestId: string }
   | { type: 'zt:exportReady'; requestId: string; fill: boolean }
@@ -277,6 +279,15 @@ export interface FinanceFileCiphertext {
 
 export type EnterDonorResult = { code: string } | { refused: FinanceRefusal };
 
+/** The answer to `zt:pickDonor`: the code of the donor the admin picked from the list. Never the name. */
+export type PickDonorResult = { code: string } | { refused: FinanceRefusal };
+
+/** One saved donor, as the pick window lists it. */
+export interface DonorChoice {
+  code: string;
+  name: string;
+}
+
 /** `newKey` is set when this request made the branch's first key: the page registers its id and fingerprint. */
 export type EncryptFinanceFilesResult = { files: FinanceFileCiphertext[]; newKey?: FileKeyView } | { refused: FinanceRefusal };
 
@@ -294,7 +305,8 @@ export interface FileKeyInfo extends FileKeyView {
 
 /** What a finance window shows, read by `zt:getFinanceRequest`. */
 export type FinanceRequestView =
-  | { kind: 'donor'; origin: string }
+  | { kind: 'donor'; origin: string; operation: string }
+  | { kind: 'pickDonor'; origin: string; operation: string; donors: DonorChoice[] }
   | {
       kind: 'encrypt';
       origin: string;

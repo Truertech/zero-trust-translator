@@ -3,8 +3,8 @@
  * decrypted one finance file; this window saves it to Downloads at once,
  * says so, and closes.
  */
-import { saveBytes } from './finance-ui';
-import { RequestFailed, call, h, svg } from './ui';
+import { okDisc, saveBytes } from './finance-ui';
+import { RequestFailed, call, h } from './ui';
 
 const CLOSE_AFTER_MS = 2000;
 
@@ -18,12 +18,13 @@ async function render(): Promise<void> {
     root.replaceChildren(
       h(
         'div',
-        { class: 'screen fin-saved', testid: 'zt-saved' },
+        { class: 'screen fin-saved', role: 'status', testid: 'zt-saved' },
+        okDisc('sm'),
         h(
           'div',
-          { class: 'done' },
-          h('div', { class: 'c' }, svg('check', 18, 2.4)),
-          h('div', {}, h('div', { class: 't' }, 'Saved to Downloads'), h('div', { class: 'mono fin-name', testid: 'zt-saved-name' }, file.name)),
+          { class: 'txt' },
+          h('div', { class: 't' }, 'Decrypted and saved'),
+          h('div', { class: 'fin-name' }, h('span', { testid: 'zt-saved-name' }, file.name), ' · Downloads'),
         ),
       ),
     );

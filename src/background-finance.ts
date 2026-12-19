@@ -8,6 +8,8 @@
  * same path as `zt:encryptForSend`):
  * - `zt:enterDonor` opens `donor.html` (board Z4). Save adds a donor to the
  *   list under a new code such as `D-4M8QX`, and the page gets the code only.
+ * - `zt:pickDonor` opens `donor.html` with the donors of the list. The admin
+ *   picks one, and the page gets that donor's existing code only.
  * - `zt:encryptFinanceFiles` opens `encrypt.html` (board F2). The window
  *   picks the files itself, so the page never holds the plain bytes. Each
  *   file is encrypted to the branch file key, and the page gets the
@@ -47,6 +49,7 @@ import {
   EXPORT_PORT_PREFIX,
   MAX_FINANCE_OPERATION_LENGTH,
   type EncryptFinanceFilesResult,
+  type DonorChoice,
   type EnterDonorResult,
   type ErrorCode,
   type ExportPortMessage,
@@ -54,6 +57,7 @@ import {
   type FinanceFileCiphertext,
   type FinanceRequestView,
   type FinanceSavedResult,
+  type PickDonorResult,
   type Request,
   type Settings,
   type StartFinanceBulkExportResult,
@@ -101,6 +105,8 @@ export const SAVED_WINDOW = { width: 380, height: 160 };
 const MAX_BRANCH_NAME_LENGTH = 80;
 const MAX_EXPORT_LABEL_LENGTH = 120;
 const MAX_DONOR_FIELD_LENGTH = 300;
+/** The action the page names for the donor windows' subtitle, when it names none. */
+const DEFAULT_DONOR_OPERATION = 'Record donation';
 
 export interface FinanceHandlers {
   /** A request the content script relays from the page, or null when `request` is not one. */
@@ -119,8 +125,17 @@ export interface FinanceHandlers {
 interface DonorEntry {
   kind: 'donor';
   origin: string;
+  operation: string;
   windowId: number | undefined;
   resolve(value: EnterDonorResult): void;
+}
+
+interface PickDonorEntry {
+  kind: 'pickDonor';
+  origin: string;
+  operation: string;
+  windowId: number | undefined;
+  resolve(value: PickDonorResult): void;
 }
 
 interface EncryptEntry {
@@ -154,7 +169,7 @@ interface ExportSession {
   acks: Map<string, { resolve(): void; reject(error: Error): void }>;
 }
 
-type WindowEntry = DonorEntry | EncryptEntry | SavedEntry;
+type WindowEntry = DonorEntry | PickDonorEntry | EncryptEntry | SavedEntry;
 
 function text(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null;
@@ -237,13 +252,22 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
 
   // ---------------------------------------------------------------- donor (board Z4)
 
+  /** The action line of a donor window: the page's own words, or "Record donation". */
+  function donorOperation(value: unknown): string {
+    if (value === undefined || value === null) return DEFAULT_DONOR_OPERATION;
+    const operation = text(value, MAX_FINANCE_OPERATION_LENGTH);
+    if (operation === null) throw deps.fail('invalid');
+    return operation || DEFAULT_DONOR_OPERATION;
+  }
+
   async function enterDonor(request: RequestOf<'zt:enterDonor'>): Promise<EnterDonorResult> {
+    const operation = donorOperation(request.operation);
     if (windowReserved) return { refused: 'busy' };
     if (!(await deps.openUnlocked())) return { refused: 'locked' };
     windowReserved = true;
     const requestId = crypto.randomUUID();
     return new Promise<EnterDonorResult>((resolve) => {
-      openWindow(requestId, 'donor.html', DONOR_WINDOW, { kind: 'donor', origin: String(request.origin ?? ''), windowId: undefined, resolve }, () => {
+      openWindow(requestId, 'donor.html', DONOR_WINDOW, { kind: 'donor', origin: String(request.origin ?? ''), operation, windowId: undefined, resolve }, () => {
         windowReserved = false;
         resolve({ refused: 'denied' });
       });
@@ -281,6 +305,54 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
     return { code };
   }
 
+  // ---------------------------------------------------------------- pick a saved donor
+
+  /**
+   * `zt:pickDonor`: the same shape as `zt:enterDonor`. The window lists the
+   * donors of the list; the page gets the picked donor's existing code only.
+   */
+  async function pickDonor(request: RequestOf<'zt:pickDonor'>): Promise<PickDonorResult> {
+    const operation = donorOperation(request.operation);
+    if (windowReserved) return { refused: 'busy' };
+    if (!(await deps.openUnlocked())) return { refused: 'locked' };
+    windowReserved = true;
+    const requestId = crypto.randomUUID();
+    return new Promise<PickDonorResult>((resolve) => {
+      openWindow(requestId, 'donor.html', DONOR_WINDOW, { kind: 'pickDonor', origin: String(request.origin ?? ''), operation, windowId: undefined, resolve }, () => {
+        windowReserved = false;
+        resolve({ refused: 'denied' });
+      });
+    });
+  }
+
+  /** The donors of the list, by name. */
+  async function donorChoices(): Promise<DonorChoice[]> {
+    const { vault, rawDataKey } = await deps.requireUnlocked();
+    return (await deps.people(rawDataKey, vault))
+      .filter((p) => p.kind === 'donor')
+      .map((p) => ({ code: p.username, name: p.name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'en-GB', { sensitivity: 'base' }));
+  }
+
+  async function resolvePickDonor(request: RequestOf<'zt:resolvePickDonor'>): Promise<object> {
+    const requestId = String(request.requestId ?? '');
+    const entry = pending.get(requestId);
+    if (!entry || entry.kind !== 'pickDonor') throw deps.fail('not-found');
+    if (request.decision !== 'pick') {
+      endWindow(requestId);
+      closeWindow(entry.windowId);
+      entry.resolve({ refused: 'denied' });
+      return {};
+    }
+    const wanted = usernameKey(String(request.code ?? ''));
+    const donor = (await donorChoices()).find((d) => usernameKey(d.code) === wanted);
+    if (!wanted || !donor) throw deps.fail('invalid', 'That donor is not in your list. Choose another donor.');
+    endWindow(requestId);
+    closeWindow(entry.windowId);
+    entry.resolve({ code: donor.code });
+    return { code: donor.code };
+  }
+
   // ---------------------------------------------------------------- encrypt (boards F2, F5, F6)
 
   async function encryptFinanceFiles(request: RequestOf<'zt:encryptFinanceFiles'>): Promise<EncryptFinanceFilesResult> {
@@ -314,7 +386,8 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
     if (exportSession && exportSession.requestId === id) return { request: exportSession.view };
     const entry = pending.get(id);
     if (!entry || entry.kind === 'saved') throw deps.fail('not-found');
-    if (entry.kind === 'donor') return { request: { kind: 'donor', origin: entry.origin } };
+    if (entry.kind === 'donor') return { request: { kind: 'donor', origin: entry.origin, operation: entry.operation } };
+    if (entry.kind === 'pickDonor') return { request: { kind: 'pickDonor', origin: entry.origin, operation: entry.operation, donors: await donorChoices() } };
     const held = await heldKeyFor(entry.branchKey);
     return {
       request: {
@@ -654,6 +727,8 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
     switch (request.type) {
       case 'zt:enterDonor':
         return enterDonor(request);
+      case 'zt:pickDonor':
+        return pickDonor(request);
       case 'zt:encryptFinanceFiles':
         return encryptFinanceFiles(request);
       case 'zt:openFinanceFile':
@@ -677,6 +752,8 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
         return getFinanceRequest(request.requestId);
       case 'zt:resolveDonor':
         return resolveDonor(request);
+      case 'zt:resolvePickDonor':
+        return resolvePickDonor(request);
       case 'zt:resolveFinanceEncrypt':
         return resolveFinanceEncrypt(request);
       case 'zt:takeSavedFile':

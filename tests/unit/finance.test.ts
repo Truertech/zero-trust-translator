@@ -120,7 +120,7 @@ describe('the donor window (board Z4)', () => {
     const pending = w.page({ type: 'zt:enterDonor' });
     const { requestId, page, windowId } = await openedWindow(w, 1);
     expect(page).toBe('donor.html');
-    expect(await view(w, requestId)).toEqual({ kind: 'donor', origin: ORIGIN });
+    expect(await view(w, requestId)).toEqual({ kind: 'donor', origin: ORIGIN, operation: 'Record donation' });
     ok(await w.ext({ type: 'zt:resolveDonor', requestId, decision: 'save', name: '  Jane Example ', address: '1 High Street', electoralNumber: 'PD1-123' }));
     const result = await pending;
     expect(result).toEqual({ code: expect.stringMatching(/^D-[0-9A-Z]{5}$/) });
@@ -164,6 +164,95 @@ describe('the donor window (board Z4)', () => {
     expect(await w.bg.handle({ type: 'zt:resolveDonor', requestId, decision: 'save', name: 'X' } as Request, CONTENT_SENDER)).toMatchObject({ ok: false, error: 'forbidden' });
     expect(await w.bg.handle({ type: 'zt:getFinanceRequest', requestId } as Request, CONTENT_SENDER)).toMatchObject({ ok: false, error: 'forbidden' });
   });
+});
+
+describe('the donor window subtitle', () => {
+  it('shows the action the page names, and a page action that is too long is refused', async () => {
+    const w = world();
+    await setUp(w);
+    void w.page({ type: 'zt:enterDonor', operation: '  Record a gift ' });
+    const { requestId } = await openedWindow(w, 1);
+    expect(await view(w, requestId)).toEqual({ kind: 'donor', origin: ORIGIN, operation: 'Record a gift' });
+    expect(await w.page({ type: 'zt:pickDonor', operation: 'x'.repeat(81) })).toMatchObject({ ok: false, error: 'invalid' });
+  }, SLOW);
+});
+
+describe('the Select donor window (zt:pickDonor)', () => {
+  let w: World;
+  beforeEach(async () => {
+    w = world();
+    await setUp(w);
+  }, SLOW);
+
+  /** Adds a donor through the "Enter the donor" window and answers its code. */
+  async function addDonor(name: string): Promise<string> {
+    const count = w.chrome.windowsCreated.length + 1;
+    const pending = w.page({ type: 'zt:enterDonor' });
+    const { requestId } = await openedWindow(w, count);
+    ok(await w.ext({ type: 'zt:resolveDonor', requestId, decision: 'save', name }));
+    return (await pending).code;
+  }
+
+  it('lists only the donors, by name, and Pick gives the page the existing code only', async () => {
+    const zoe = await addDonor('Zoe Example');
+    const ada = await addDonor('Ada Example');
+    ok(await w.ext({ type: 'addPerson', username: 'Macc1', email: 'jane@example.org' }));
+    const pending = w.page({ type: 'zt:pickDonor' });
+    const { requestId, page, windowId } = await openedWindow(w, 3);
+    expect(page).toBe('donor.html');
+    expect(await view(w, requestId)).toEqual({
+      kind: 'pickDonor',
+      origin: ORIGIN,
+      operation: 'Record donation',
+      donors: [
+        { code: ada, name: 'Ada Example' },
+        { code: zoe, name: 'Zoe Example' },
+      ],
+    });
+    ok(await w.ext({ type: 'zt:resolvePickDonor', requestId, decision: 'pick', code: zoe.toLowerCase() }));
+    expect(await pending).toEqual({ code: zoe });
+    expect(w.chrome.windowsRemoved).toContain(windowId);
+    // No new person: the list still has the two donors and the volunteer.
+    expect(ok(await w.ext({ type: 'getPeople' })).people).toHaveLength(3);
+  }, SLOW);
+
+  it('a code that is not a donor in the list is refused and the window stays open', async () => {
+    await addDonor('Ada Example');
+    ok(await w.ext({ type: 'addPerson', username: 'Macc1', email: 'jane@example.org' }));
+    void w.page({ type: 'zt:pickDonor' });
+    const { requestId } = await openedWindow(w, 2);
+    expect(await w.ext({ type: 'zt:resolvePickDonor', requestId, decision: 'pick', code: 'Macc1' })).toMatchObject({ ok: false, error: 'invalid' });
+    expect(await w.ext({ type: 'zt:resolvePickDonor', requestId, decision: 'pick', code: 'D-NOPE1' })).toMatchObject({ ok: false, error: 'invalid' });
+    expect(await w.ext({ type: 'zt:resolvePickDonor', requestId, decision: 'pick' })).toMatchObject({ ok: false, error: 'invalid' });
+    expect(w.chrome.windowsRemoved).toEqual([]);
+  }, SLOW);
+
+  it('Cancel, or closing the window, gives the page denied; a second request while one is open is busy', async () => {
+    const first = w.page({ type: 'zt:pickDonor' });
+    const { requestId } = await openedWindow(w, 1);
+    expect(await w.page({ type: 'zt:pickDonor' })).toEqual({ refused: 'busy' });
+    expect(await w.page({ type: 'zt:enterDonor' })).toEqual({ refused: 'busy' });
+    ok(await w.ext({ type: 'zt:resolvePickDonor', requestId, decision: 'cancel' }));
+    expect(await first).toEqual({ refused: 'denied' });
+    const second = w.page({ type: 'zt:pickDonor' });
+    const opened = await openedWindow(w, 2);
+    w.bg.onWindowRemoved(opened.windowId);
+    expect(await second).toEqual({ refused: 'denied' });
+  }, SLOW);
+
+  it('a locked list refuses and opens no window', async () => {
+    ok(await w.ext({ type: 'lock' }));
+    expect(await w.page({ type: 'zt:pickDonor' })).toEqual({ refused: 'locked' });
+    expect(w.chrome.windowsCreated).toEqual([]);
+  }, SLOW);
+
+  it('a content script cannot answer the pick window, and the enter window cannot be answered as a pick', async () => {
+    void w.page({ type: 'zt:pickDonor' });
+    const { requestId } = await openedWindow(w, 1);
+    expect(await w.bg.handle({ type: 'zt:resolvePickDonor', requestId, decision: 'cancel' } as Request, CONTENT_SENDER)).toMatchObject({ ok: false, error: 'forbidden' });
+    expect(await w.ext({ type: 'zt:resolveDonor', requestId, decision: 'cancel' })).toMatchObject({ ok: false, error: 'not-found' });
+    expect(await w.ext({ type: 'zt:resolvePickDonor', requestId: 'nope', decision: 'cancel' })).toMatchObject({ ok: false, error: 'not-found' });
+  }, SLOW);
 });
 
 describe('the encrypt window (boards F2, F6) and open and save (board F4)', () => {

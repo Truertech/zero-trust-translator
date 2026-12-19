@@ -257,6 +257,7 @@ const PAGE_REQUEST_TYPES: ReadonlySet<string> = new Set([
   'zt:encryptForSend',
   'zt:openUnlock',
   'zt:enterDonor',
+  'zt:pickDonor',
   'zt:encryptFinanceFiles',
   'zt:openFinanceFile',
   'zt:startFinanceBulkExport',

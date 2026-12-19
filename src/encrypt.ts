@@ -8,9 +8,9 @@
  * When the branch has a key this computer does not hold, the window shows
  * board F6: import the key file, or import a backup that has the key.
  */
-import { backupWarning, fileSizeLabel, keyFileImportForm, keyRow, openPopupTab, readFileBase64 } from './finance-ui';
+import { backupWarning, fileSizeLabel, keyFileImportForm, keyRow, mintNote, openPopupTab, readFileBase64, windowHeader, windowTitle } from './finance-ui';
 import { FINANCE_PORT, type FinanceRequestView, type WindowFile } from './messages';
-import { RequestFailed, call, h, svg } from './ui';
+import { RequestFailed, call, h } from './ui';
 
 type EncryptView = Extract<FinanceRequestView, { kind: 'encrypt' }>;
 
@@ -22,12 +22,8 @@ function renderError(root: HTMLElement, message: string): void {
   root.replaceChildren(h('div', { class: 'screen' }, h('div', { class: 'body' }, h('p', { class: 'err', role: 'alert' }, message))));
 }
 
-function header(request: EncryptView): HTMLElement {
-  return h('div', { class: 'hd' }, h('div', { class: 'ttl' }, request.origin));
-}
-
 function cancelButton(requestId: string, error: HTMLElement): HTMLButtonElement {
-  const cancel = h('button', { class: 'btn big', type: 'button', testid: 'zt-encrypt-cancel' }, 'Cancel');
+  const cancel = h('button', { class: 'btn', type: 'button', testid: 'zt-encrypt-cancel' }, 'Cancel');
   cancel.addEventListener('click', () => {
     cancel.disabled = true;
     call({ type: 'zt:resolveFinanceEncrypt', requestId, decision: 'cancel' }).catch((caught: unknown) => {
@@ -38,26 +34,27 @@ function cancelButton(requestId: string, error: HTMLElement): HTMLButtonElement 
   return cancel;
 }
 
-/** Board F6: the branch has a file key, and this computer does not hold it. */
+/** Board F6: the branch has a file key, and this computer does not hold it. Closing the window cancels the request. */
 function renderNoKey(root: HTMLElement, requestId: string, request: EncryptView): void {
-  const error = h('p', { class: 'err', role: 'alert', style: 'margin:0' });
+  const key = request.branchKey ? `${request.branchKey.keyId} · ${request.branchKey.fingerprint}` : '';
+  const branch = request.branchName !== '' ? `${request.branchName} branch` : 'This branch';
   root.replaceChildren(
     h(
       'div',
-      { class: 'screen allow', testid: 'zt-encrypt-no-key' },
-      header(request),
+      { class: 'screen tint', testid: 'zt-encrypt-no-key' },
+      windowHeader('Branch file key'),
       h(
         'div',
-        { class: 'body' },
-        h('p', { class: 'allow-lead' }, 'This computer does not have the branch file key'),
-        keyRow('Key', request.branchKey ? `${request.branchKey.keyId} · ${request.branchKey.fingerprint}` : '', 'zt-encrypt-key'),
-        request.branchName !== '' && keyRow('Branch', request.branchName),
-        h('div', { class: 'note' }, svg('info', 18), h('span', {}, 'Another admin of the branch made this key. Ask them for the key file and its code, or import a backup that has the key.')),
+        { class: 'wbody' },
+        h(
+          'div',
+          { class: 'amber alert', role: 'alert' },
+          h('strong', {}, 'No branch file key on this computer'),
+          h('span', {}, `${branch} already has key `, h('span', { testid: 'zt-encrypt-branch-key' }, key), '.'),
+        ),
         keyFileImportForm(() => void load(root, requestId)),
-        h('button', { class: 'btn', type: 'button', testid: 'zt-encrypt-import-backup', onclick: () => openPopupTab('#import') }, svg('upload'), 'Import a backup that has the key'),
-        error,
+        h('button', { class: 'btn wide', type: 'button', testid: 'zt-encrypt-import-backup', onclick: () => openPopupTab('#import') }, 'Import a backup that has the key'),
       ),
-      h('div', { class: 'actions' }, cancelButton(requestId, error)),
     ),
   );
 }
@@ -66,8 +63,8 @@ function renderNoKey(root: HTMLElement, requestId: string, request: EncryptView)
 function renderChoose(root: HTMLElement, requestId: string, request: EncryptView): void {
   const error = h('p', { class: 'err', role: 'alert', testid: 'zt-encrypt-error', style: 'margin:0' });
   const input = h('input', { type: 'file', multiple: true, testid: 'zt-encrypt-file', class: 'hidden' });
-  const list = h('div', { class: 'fin-files', testid: 'zt-encrypt-files' });
-  const encrypt = h('button', { class: 'btn pri big', type: 'button', testid: 'zt-encrypt-encrypt', disabled: true }, svg('lock', 16), 'Encrypt and upload');
+  const list = h('div', { class: 'card', testid: 'zt-encrypt-files' });
+  const encrypt = h('button', { class: 'btn pri', type: 'button', testid: 'zt-encrypt-encrypt', disabled: true }, 'Encrypt and add');
   let chosen: File[] = [];
 
   const draw = (): void => {
@@ -75,10 +72,9 @@ function renderChoose(root: HTMLElement, requestId: string, request: EncryptView
       ...chosen.map((file) =>
         h(
           'div',
-          { class: 'filebox', testid: 'zt-encrypt-chosen' },
-          svg('file', 18),
+          { class: 'r', testid: 'zt-encrypt-chosen' },
           h('span', { class: 'nm' }, file.name),
-          h('span', { class: file.size > request.maxBytes ? 'meta err' : 'meta', style: 'margin-left:auto' }, fileSizeLabel(file.size)),
+          h('span', { class: file.size > request.maxBytes ? 'sz err' : 'sz' }, fileSizeLabel(file.size)),
         ),
       ),
     );
@@ -107,25 +103,24 @@ function renderChoose(root: HTMLElement, requestId: string, request: EncryptView
 
   const keyLine = request.heldKey
     ? keyRow('Branch file key', `${request.heldKey.keyId} · ${request.heldKey.fingerprint}`, 'zt-encrypt-key')
-    : h('div', { class: 'note', testid: 'zt-encrypt-new-key' }, svg('info', 18), h('span', {}, 'This is the first file for this branch. The Translator makes the branch file key now.'));
+    : h('div', { class: 'kv', testid: 'zt-encrypt-new-key' }, h('span', {}, 'This is the first file for this branch. The Translator makes the branch file key now.'));
 
   root.replaceChildren(
     h(
       'div',
-      { class: 'screen allow', testid: 'zt-encrypt' },
-      header(request),
+      { class: 'screen tint', testid: 'zt-encrypt' },
+      windowHeader(),
       h(
         'div',
-        { class: 'body' },
-        h('p', { class: 'allow-lead' }, 'Encrypt files on this computer for the operation'),
-        h('div', { class: 'allow-op', testid: 'zt-encrypt-operation' }, svg('fileLock', 18), h('span', {}, request.operation)),
-        request.branchName !== '' && keyRow('Branch', request.branchName),
-        keyLine,
-        h('button', { class: 'btn', type: 'button', testid: 'zt-encrypt-choose', onclick: () => input.click() }, svg('upload'), 'Choose files'),
+        { class: 'wbody' },
+        windowTitle('Add encrypted files', request.origin, request.operation, 'zt-encrypt-operation'),
+        h('button', { class: 'btn dashed', type: 'button', testid: 'zt-encrypt-choose', onclick: () => input.click() }, 'Choose files'),
         input,
         list,
+        keyLine,
         backupWarning(request.lastBackupAt, () => openPopupTab('#export')),
         error,
+        mintNote('The page gets the encrypted files only. File names are encrypted too.'),
       ),
       h('div', { class: 'actions' }, cancelButton(requestId, error), encrypt),
     ),

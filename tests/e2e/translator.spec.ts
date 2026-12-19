@@ -654,6 +654,8 @@ test.describe('branch finance', () => {
       void postToTranslator(secondPage, { type: 'zt:encryptFinanceFiles', operation: 'Attach', branchKey: newKey, branchName: 'Canterbury', maxBytes: 1024 } as Request).catch(() => undefined);
       const noKey = await second.waitForEvent('page');
       await expect(noKey.getByTestId('zt-encrypt-no-key')).toBeVisible();
+      // The key file inputs show only after "Import key file".
+      await noKey.getByTestId('zt-keyfile-open').click();
       await noKey.getByTestId('zt-keyfile-file').setInputFiles(keyFilePath);
       await noKey.getByTestId('zt-keyfile-code').fill(code);
       await noKey.getByTestId('zt-keyfile-import').click();

@@ -5,7 +5,7 @@
  * fills the donor names into each CSV when the box is ticked, and hands it
  * here through the export port, and this window writes it into the folder.
  */
-import { fileSizeLabel } from './finance-ui';
+import { fileSizeLabel, mintNote, okDisc, windowHeader, windowTitle } from './finance-ui';
 import { EXPORT_PORT_PREFIX, type ExportPortMessage, type FinanceRequestView } from './messages';
 import { RequestFailed, call, h, plural, svg } from './ui';
 import { fromBase64 } from './vault';
@@ -39,50 +39,74 @@ async function freeName(folder: FileSystemDirectoryHandle, name: string, used: S
   return candidate;
 }
 
-async function writeFile(folder: FileSystemDirectoryHandle, name: string, base64: string): Promise<void> {
+/** Writes the file and answers its size in bytes. */
+async function writeFile(folder: FileSystemDirectoryHandle, name: string, base64: string): Promise<number> {
   const handle = await folder.getFileHandle(name, { create: true });
   const writable = await handle.createWritable();
-  await writable.write(fromBase64(base64));
+  const bytes = fromBase64(base64);
+  await writable.write(bytes);
   await writable.close();
+  return bytes.length;
 }
 
+/** `1 file`, `1,280 files`. */
+function counted(count: number, one: string, many: string): string {
+  return count === 1 ? `1 ${one}` : `${count.toLocaleString('en-GB')} ${many}`;
+}
+
+/** Board F9. */
 function renderDone(root: HTMLElement, folderName: string, message: Extract<ExportPortMessage, { kind: 'done' }>): void {
   root.replaceChildren(
     h(
       'div',
-      { class: 'screen allow', testid: 'zt-export-done' },
-      h('div', { class: 'hd' }, h('div', { class: 'ttl' }, 'Export finished')),
+      { class: 'screen tint', testid: 'zt-export-done' },
+      windowHeader(),
       h(
         'div',
-        { class: 'body' },
-        h('div', { class: 'done' }, h('div', { class: 'c' }, svg('check', 18, 2.4)), h('div', { class: 't' }, 'Saved to the folder')),
+        { class: 'wbody' },
         h(
-          'p',
-          { testid: 'zt-export-summary', style: 'margin:0;font-size:14px' },
-          `${plural(message.fileCount, 'file', 'files')} and ${plural(message.csvCount, 'CSV file', 'CSV files')} in ${folderName}`,
+          'div',
+          { class: 'donec' },
+          okDisc('lg'),
+          h('div', { class: 'h' }, 'Export decrypted and saved'),
+          h('div', { class: 'p', testid: 'zt-export-summary' }, `${counted(message.fileCount, 'file', 'files')} and ${counted(message.csvCount, 'CSV file', 'CSV files')} in ${folderName}`),
+          message.filled && h('div', { class: 'p' }, 'Donor names filled in from your list'),
         ),
-        message.filled && h('div', { class: 'note ok' }, svg('check', 18), h('span', {}, 'Donor names are filled into the CSV files.')),
         message.failedCount > 0 &&
-          h('div', { class: 'note warn', testid: 'zt-export-failed' }, svg('warning', 18), h('span', {}, `${plural(message.failedCount, 'file', 'files')} could not be exported. Try the export again.`)),
+          h('div', { class: 'amber', role: 'alert', testid: 'zt-export-failed' }, h('span', {}, `${counted(message.failedCount, 'file', 'files')} could not be exported. Try the export again.`)),
       ),
-      h('div', { class: 'actions' }, h('button', { class: 'btn pri big', type: 'button', testid: 'zt-export-close', onclick: () => window.close() }, 'Close')),
+      h('div', { class: 'actions' }, h('button', { class: 'btn pri', type: 'button', testid: 'zt-export-close', onclick: () => window.close() }, 'Done')),
     ),
   );
 }
 
+/** Board F8: choose the folder, then Export. While the files come in, only Cancel is left. */
 function renderChoose(root: HTMLElement, requestId: string, request: ExportView): void {
   const port = chrome.runtime.connect({ name: `${EXPORT_PORT_PREFIX}${requestId}` });
   const error = h('p', { class: 'err', role: 'alert', testid: 'zt-export-error', style: 'margin:0' });
   const folderName = h('span', { class: 'nm', testid: 'zt-export-folder' }, 'No folder chosen');
   const fill = h('input', { type: 'checkbox', checked: true, testid: 'zt-export-fill' });
-  const progress = h('p', { class: 'step', testid: 'zt-export-progress' });
-  const start = h('button', { class: 'btn pri big', type: 'button', testid: 'zt-export-start', disabled: true }, svg('download'), 'Export');
-  const cancel = h('button', { class: 'btn big', type: 'button', testid: 'zt-export-cancel' }, 'Cancel');
-  const change = h('button', { class: 'btn', type: 'button', testid: 'zt-export-choose', style: 'margin-left:auto' }, 'Choose folder');
+  const total = request.fileCount + request.csvCount;
+  const progress = h('strong', { testid: 'zt-export-progress' }, `0 of ${total.toLocaleString('en-GB')}`);
+  const bar = h('i', {});
+  const sizes = h(
+    'div',
+    { class: 'sub', testid: 'zt-export-counts' },
+    `${plural(request.fileCount, 'file', 'files')} (${fileSizeLabel(request.fileBytes)}) and ${plural(request.csvCount, 'CSV file', 'CSV files')}`,
+  );
+  const start = h('button', { class: 'btn pri', type: 'button', testid: 'zt-export-start', disabled: true }, 'Export');
+  const cancel = h('button', { class: 'btn', type: 'button', testid: 'zt-export-cancel' }, 'Cancel');
+  const change = h('button', { class: 'btn sm', type: 'button', testid: 'zt-export-choose' }, 'Choose folder');
   let folder: FileSystemDirectoryHandle | null = null;
   const used = new Set<string>();
   let written = 0;
-  const total = request.fileCount + request.csvCount;
+  let writtenBytes = 0;
+
+  const showProgress = (): void => {
+    progress.textContent = `${written.toLocaleString('en-GB')} of ${total.toLocaleString('en-GB')}`;
+    bar.style.width = `${total === 0 ? 100 : Math.min(100, Math.round((written / total) * 100))}%`;
+    sizes.textContent = `${fileSizeLabel(Math.min(writtenBytes, request.fileBytes))} of ${fileSizeLabel(request.fileBytes)}`;
+  };
 
   port.onMessage.addListener((raw: unknown) => {
     const message = raw as ExportPortMessage;
@@ -94,9 +118,10 @@ function renderChoose(root: HTMLElement, requestId: string, request: ExportView)
     void (async () => {
       try {
         if (!folder) throw new Error('No folder is chosen.');
-        await writeFile(folder, await freeName(folder, message.name, used), message.data);
+        const name = await freeName(folder, message.name, used);
+        writtenBytes += await writeFile(folder, name, message.data);
         written += 1;
-        progress.textContent = `Saved ${written} of ${total}`;
+        showProgress();
         port.postMessage({ id: message.id, ok: true });
       } catch (caught) {
         port.postMessage({ id: message.id, ok: false, error: caught instanceof Error ? caught.message : 'The file could not be written.' });
@@ -121,9 +146,10 @@ function renderChoose(root: HTMLElement, requestId: string, request: ExportView)
   });
   start.addEventListener('click', () => {
     start.disabled = true;
+    start.classList.add('hidden');
     change.disabled = true;
     fill.disabled = true;
-    progress.textContent = `Saved 0 of ${total}`;
+    showProgress();
     call({ type: 'zt:exportReady', requestId, fill: fill.checked }).catch((caught: unknown) => {
       error.textContent = caught instanceof RequestFailed ? caught.message : 'That did not work. Close this window.';
     });
@@ -136,24 +162,23 @@ function renderChoose(root: HTMLElement, requestId: string, request: ExportView)
   root.replaceChildren(
     h(
       'div',
-      { class: 'screen allow', testid: 'zt-export-window' },
-      h('div', { class: 'hd' }, h('div', { class: 'ttl' }, request.origin)),
+      { class: 'screen tint', testid: 'zt-export-window' },
+      windowHeader(),
       h(
         'div',
-        { class: 'body' },
-        h('p', { class: 'allow-lead' }, 'Export decrypted finance files to a folder'),
-        h('div', { class: 'allow-op', testid: 'zt-export-label' }, svg('download', 18), h('span', {}, request.label)),
+        { class: 'wbody' },
+        windowTitle('Export to a folder', request.origin, request.label, 'zt-export-label'),
+        h('div', { class: 'pickbox' }, svg('folder', 20, 2, '#454B54'), folderName, change),
         h(
           'div',
-          { class: 'allow-count' },
-          h('span', {}, 'Files'),
-          h('strong', { testid: 'zt-export-counts' }, `${plural(request.fileCount, 'file', 'files')} (${fileSizeLabel(request.fileBytes)}) and ${plural(request.csvCount, 'CSV file', 'CSV files')}`),
+          { class: 'prog' },
+          h('div', { class: 'top' }, h('span', {}, 'Decrypting files'), progress),
+          h('div', { class: 'track', 'aria-hidden': 'true' }, bar),
+          sizes,
         ),
-        h('div', { class: 'filebox' }, svg('folder', 18), folderName, change),
-        h('label', { class: 'fin-check' }, fill, h('span', {}, 'Fill donor names into the CSV files')),
-        h('div', { class: 'note' }, svg('info', 18), h('span', {}, 'The files are decrypted on this computer and saved in the folder. Nothing goes back to the platform.')),
-        progress,
+        h('label', { class: 'wcheck' }, fill, h('span', {}, 'Fill donor names into the CSV files')),
         error,
+        mintNote('Keep the platform page open until the export finishes'),
       ),
       h('div', { class: 'actions' }, cancel, start),
     ),
