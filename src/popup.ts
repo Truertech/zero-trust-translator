@@ -471,15 +471,11 @@ async function showMain(): Promise<void> {
     query = search.value;
     draw();
   });
-  const lastBackup = state.settings.lastBackupAt ? `Last backup ${formatDate(state.settings.lastBackupAt)}` : 'No backup yet';
   show(
     h(
       'div',
       { class: 'screen tint', testid: 'zt-main' },
-      brandHeader(
-        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Security settings', testid: 'zt-settings', onclick: () => void chrome.runtime.openOptionsPage() }, svg('gear', 18)),
-        h('button', { class: 'btn', type: 'button', style: 'height:32px;padding:0 10px', testid: 'zt-lock', onclick: () => void lockNow() }, svg('lock', 14, 2.2), 'Lock'),
-      ),
+      brandHeader(settingsButton(), lockButton()),
       privacyBanner(),
       backupReminder(),
       h(
@@ -494,13 +490,8 @@ async function showMain(): Promise<void> {
         h('button', { class: 'btn', type: 'button', testid: 'zt-import', onclick: () => showImportChoose() }, svg('upload'), 'Import'),
         h('button', { class: 'btn', type: 'button', testid: 'zt-export', onclick: () => void startExport() }, svg('download'), 'Export backup'),
       ),
-      h(
-        'div',
-        { class: 'row2' },
-        h('button', { class: 'btn', type: 'button', testid: 'zt-file-keys', onclick: () => void showFileKeys() }, svg('key'), 'File keys'),
-        h('button', { class: 'btn', type: 'button', testid: 'zt-fill-names', onclick: () => showFillChoose() }, svg('fileLock'), 'Fill in names'),
-      ),
-      h('div', { class: 'counts' }, count, h('span', { testid: 'zt-last-backup' }, lastBackup)),
+      financeRow(),
+      h('div', { class: 'counts' }, count, lastBackupLine()),
       list,
       h('div', { class: 'ft' }, h('span', {}, `v${state.version} · Auto-lock in ${autoLockLabel(state.settings.autoLockMinutes)}`), sourceLink()),
     ),
@@ -508,14 +499,42 @@ async function showMain(): Promise<void> {
   draw();
 }
 
+function settingsButton(): HTMLElement {
+  return h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Security settings', testid: 'zt-settings', onclick: () => void chrome.runtime.openOptionsPage() }, svg('gear', 18));
+}
+
+function lockButton(): HTMLElement {
+  return h('button', { class: 'btn', type: 'button', style: 'height:32px;padding:0 10px', testid: 'zt-lock', onclick: () => void lockNow() }, svg('lock', 14, 2.2), 'Lock');
+}
+
+/**
+ * File keys and Fill in names. A branch treasurer who keeps only finance
+ * records has no people in the list, so the empty screen shows this row too.
+ */
+function financeRow(): HTMLElement {
+  return h(
+    'div',
+    { class: 'row2' },
+    h('button', { class: 'btn', type: 'button', testid: 'zt-file-keys', onclick: () => void showFileKeys() }, svg('key'), 'File keys'),
+    h('button', { class: 'btn', type: 'button', testid: 'zt-fill-names', onclick: () => showFillChoose() }, svg('fileLock'), 'Fill in names'),
+  );
+}
+
+function lastBackupLine(): HTMLElement {
+  const text = state.settings.lastBackupAt ? `Last backup ${formatDate(state.settings.lastBackupAt)}` : 'No backup yet';
+  return h('span', { testid: 'zt-last-backup' }, text);
+}
+
 function showEmpty(): void {
   show(
     h(
       'div',
       { class: 'screen tint', testid: 'zt-empty' },
-      brandHeader(h('span', { class: 'chip' }, `v${state.version}`)),
+      brandHeader(h('span', { class: 'chip' }, `v${state.version}`), lockButton()),
       privacyBanner(),
       backupReminder(),
+      financeRow(),
+      h('div', { class: 'counts' }, lastBackupLine()),
       h(
         'div',
         { class: 'empty' },

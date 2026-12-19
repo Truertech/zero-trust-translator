@@ -507,6 +507,19 @@ async function enterDonor(context: BrowserContext, page: Page, name: string): Pr
 }
 
 test.describe('branch finance', () => {
+  test('a list with no people still offers Lock, File keys, Fill in names and the last backup', async ({ context, extensionId }) => {
+    const popup = await openPopup(context, extensionId);
+    await setUpWithPassword(popup);
+    await expect(popup.getByTestId('zt-empty')).toBeVisible();
+    await expect(popup.getByTestId('zt-last-backup')).toHaveText('No backup yet');
+    await expect(popup.getByTestId('zt-fill-names')).toBeVisible();
+    await popup.getByTestId('zt-file-keys').click();
+    await expect(popup.getByTestId('zt-file-keys-screen')).toBeVisible();
+    await popup.getByTestId('zt-back').click();
+    await popup.getByTestId('zt-lock').click();
+    await expect(popup.getByTestId('zt-locked')).toBeVisible();
+  });
+
   test('a donor typed in the donor window reaches the page as a code only, and the marker shows the name', async ({ context, extensionId }) => {
     await setUpWithPeople(context, extensionId);
     const page = await context.newPage();
