@@ -521,8 +521,9 @@ test.describe('branch finance', () => {
     await setUpWithPeople(context, extensionId);
     const page = await context.newPage();
     await page.goto('/page.html');
-    const downloads: Promise<import('@playwright/test').Download>[] = [];
-    context.on('page', (opened) => downloads.push(opened.waitForEvent('download')));
+    const downloads: Promise<import('@playwright/test').Download | null>[] = [];
+    // Only the saved window downloads; the encrypt window closes with no download, so its wait ends as null.
+    context.on('page', (opened) => downloads.push(opened.waitForEvent('download').catch(() => null)));
 
     const pending = postToTranslator<any>(page, { type: 'zt:encryptFinanceFiles', operation: 'Attach receipts to claim', branchKey: null, branchName: 'Canterbury', maxBytes: 1024 } as Request);
     const encryptWindow = await context.waitForEvent('page');
@@ -544,7 +545,7 @@ test.describe('branch finance', () => {
     const savedWindow = await context.waitForEvent('page');
     await expect(savedWindow.getByTestId('zt-saved-name')).toHaveText('receipt-tesco.txt');
     expect(await opened).toEqual({ saved: true });
-    const download = await downloads[downloads.length - 1]!;
+    const download = (await downloads[downloads.length - 1])!;
     expect(download.suggestedFilename()).toBe('receipt-tesco.txt');
     expect(readFileSync((await download.path())!, 'utf8')).toBe('tesco £12.40');
   });
@@ -636,7 +637,8 @@ test.describe('branch finance', () => {
       // The second computer has no key yet: the encrypt window shows board F6.
       const secondPage = await second.newPage();
       await secondPage.goto(`${baseURL}/page.html`);
-      void postToTranslator(secondPage, { type: 'zt:encryptFinanceFiles', operation: 'Attach', branchKey: newKey, branchName: 'Canterbury', maxBytes: 1024 } as Request);
+      // The request stays open until the profile closes, which rejects it.
+      void postToTranslator(secondPage, { type: 'zt:encryptFinanceFiles', operation: 'Attach', branchKey: newKey, branchName: 'Canterbury', maxBytes: 1024 } as Request).catch(() => undefined);
       const noKey = await second.waitForEvent('page');
       await expect(noKey.getByTestId('zt-encrypt-no-key')).toBeVisible();
       await noKey.getByTestId('zt-keyfile-file').setInputFiles(keyFilePath);
