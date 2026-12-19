@@ -35,6 +35,15 @@
 import { REFRESH_MESSAGE, type NamesResponse, type Request, type Response } from './messages';
 
 const MARKER_SELECTOR = '[data-zt-id]';
+/**
+ * A place on the page for the unlocked status (RestoreMemberEngagement
+ * #4407, board ZtDonationsNames). While names show, the Translator draws
+ * "Translator unlocked · N names shown" over the page's own content of this
+ * element, and the fixed badge stays hidden. A page with no such element
+ * gets the fixed badge, as before.
+ */
+const STATUS_SELECTOR = '[data-zt-status]';
+const WATCH_SELECTOR = `${MARKER_SELECTOR},${STATUS_SELECTOR}`;
 const RESCAN_DELAY_MS = 150;
 
 const SHIELD_SVG =
@@ -68,6 +77,23 @@ const BADGE_STYLE = `
 #b.locked .lock, #b.unlocked .shield { display: inline-flex; }
 #t::before { content: attr(data-zt-text); }
 `;
+
+// The status pill drawn into a `data-zt-status` element. The host keeps the page's font.
+const STATUS_STYLE = `
+#s { display: contents; }
+#p { display: none; align-items: center; gap: 6px; min-height: 44px; box-sizing: border-box; padding: 0 12px; border-radius: 8px; background: #0F766E; color: #fff; font-size: 14px; font-weight: 600; white-space: nowrap; }
+#s.on #p { display: inline-flex; }
+#s.on slot { display: none; }
+#p::before { content: attr(data-zt-text); }
+`;
+
+interface StatusParts {
+  wrapper: HTMLSpanElement;
+  pill: HTMLSpanElement;
+}
+
+// A `WeakMap` for the same reason as `markers` below.
+const statuses = new WeakMap<Element, StatusParts>();
 
 interface MarkerParts {
   wrapper: HTMLSpanElement;
@@ -143,6 +169,52 @@ function render(el: Element, names: Record<string, string>): boolean {
   return true;
 }
 
+function statusPartsFor(el: Element): StatusParts | null {
+  const existing = statuses.get(el);
+  if (existing) {
+    return existing;
+  }
+  let shadow: ShadowRoot;
+  try {
+    shadow = el.attachShadow({ mode: 'closed' });
+  } catch {
+    return null; // An element that cannot hold a shadow root keeps the page's content.
+  }
+  shadow.innerHTML = `<style>${STATUS_STYLE}</style><span id="s"><slot></slot><span id="p" role="status"></span></span>`;
+  const parts: StatusParts = {
+    wrapper: shadow.getElementById('s') as HTMLSpanElement,
+    pill: shadow.getElementById('p') as HTMLSpanElement,
+  };
+  statuses.set(el, parts);
+  return parts;
+}
+
+function statusText(shown: number): string {
+  return `Translator unlocked · ${shown} ${shown === 1 ? 'name' : 'names'} shown`;
+}
+
+/** Draws the pill into every status element while names show. Returns true when one was drawn. */
+function renderStatus(phase: NamesResponse['phase'], shown: number): boolean {
+  const on = phase === 'unlocked' && shown > 0;
+  let drawn = false;
+  for (const el of document.querySelectorAll(STATUS_SELECTOR)) {
+    const parts = on ? statusPartsFor(el) : statuses.get(el);
+    if (!parts) {
+      continue;
+    }
+    if (on) {
+      const text = statusText(shown);
+      parts.pill.setAttribute('data-zt-text', text);
+      parts.pill.setAttribute('aria-label', text);
+      parts.wrapper.classList.add('on');
+      drawn = true;
+    } else {
+      parts.wrapper.classList.remove('on');
+    }
+  }
+  return drawn;
+}
+
 function ensureBadge(): NonNullable<typeof badge> {
   if (badge && badge.host.isConnected) {
     return badge;
@@ -170,8 +242,8 @@ function badgeText(phase: NamesResponse['phase'], shown: number, total: number):
   return 'Zero Trust Translator is locked · Unlock';
 }
 
-function renderBadge(phase: NamesResponse['phase'], shown: number, total: number): void {
-  if (total === 0) {
+function renderBadge(phase: NamesResponse['phase'], shown: number, total: number, shownInPage: boolean): void {
+  if (total === 0 || shownInPage) {
     if (badge) {
       badge.box.className = '';
     }
@@ -212,7 +284,7 @@ async function refresh(): Promise<void> {
       shown += 1;
     }
   }
-  renderBadge(phase, shown, elements.length);
+  renderBadge(phase, shown, elements.length, renderStatus(phase, shown));
 }
 
 function scheduleRefresh(): void {
@@ -231,7 +303,7 @@ function touchesMarkers(mutations: MutationRecord[]): boolean {
       return true;
     }
     for (const node of [...mutation.addedNodes, ...mutation.removedNodes]) {
-      if (node instanceof Element && (node.matches(MARKER_SELECTOR) || node.querySelector(MARKER_SELECTOR))) {
+      if (node instanceof Element && (node.matches(WATCH_SELECTOR) || node.querySelector(WATCH_SELECTOR))) {
         return true;
       }
     }
@@ -311,7 +383,7 @@ function start(): void {
     if (touchesMarkers(mutations)) {
       scheduleRefresh();
     }
-  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-zt-id'] });
+  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-zt-id', 'data-zt-status'] });
   // The service worker sends this after a lock, an unlock or a list change.
   chrome.runtime.onMessage.addListener((message: unknown) => {
     if ((message as { type?: string } | null)?.type === REFRESH_MESSAGE) {
