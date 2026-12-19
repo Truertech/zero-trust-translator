@@ -515,7 +515,7 @@ test.describe('branch finance', () => {
     await expect(popup.getByTestId('zt-fill-names')).toBeVisible();
     await popup.getByTestId('zt-file-keys').click();
     await expect(popup.getByTestId('zt-file-keys-screen')).toBeVisible();
-    await popup.getByTestId('zt-back').click();
+    await popup.reload();
     await popup.getByTestId('zt-lock').click();
     await expect(popup.getByTestId('zt-locked')).toBeVisible();
   });

@@ -75,9 +75,12 @@ function bar(title: string, back: () => void, ...extra: (Node | false)[]): HTMLE
   );
 }
 
-/** The header of the finance screens (boards Z6, F5): the shield, the title, and a control back to the list. */
-function financeHeader(title: string, back: () => void): HTMLElement {
-  return windowHeader(title, h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Back', testid: 'zt-back', onclick: back }, svg('close', 18)));
+/**
+ * The header of the finance screens (boards Z6, F5): the shield and the title.
+ * No close icon: the operator chose to leave it out (2026-12-19). Closing the popup returns to the list.
+ */
+function financeHeader(title: string): HTMLElement {
+  return windowHeader(title);
 }
 
 function privacyBanner(): HTMLElement {
@@ -1242,7 +1245,7 @@ async function showFileKeys(message = ''): Promise<void> {
     h(
       'div',
       { class: 'screen tint', testid: 'zt-file-keys-screen' },
-      financeHeader('Branch file key', () => void showMain()),
+      financeHeader('Branch file key'),
       h(
         'div',
         { class: 'wbody' },
@@ -1326,7 +1329,7 @@ function showFillChoose(message = ''): void {
     h(
       'div',
       { class: 'screen tint', testid: 'zt-fill' },
-      financeHeader('Fill in names', () => void showMain()),
+      financeHeader('Fill in names'),
       h(
         'div',
         { class: 'wbody' },
@@ -1366,7 +1369,7 @@ function showFillPreview(fileName: string, text: string, counts: FillCounts): vo
     h(
       'div',
       { class: 'screen tint', testid: 'zt-fill-preview' },
-      financeHeader('Fill in names', () => void showMain()),
+      financeHeader('Fill in names'),
       h(
         'div',
         { class: 'wbody' },
