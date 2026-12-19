@@ -1379,7 +1379,7 @@ function showFillPreview(fileName: string, text: string, counts: FillCounts): vo
           input,
         ),
         infoCard(
-          cardRow('Codes in the file', String(counts.codeCount), 'zt-fill-code-count'),
+          cardRow('Donor codes in the file', String(counts.codeCount), 'zt-fill-code-count'),
           cardRow('Found in your list', String(counts.foundCount), 'zt-fill-found-count', 'teal'),
           cardRow('Not in your list', String(counts.notFoundCount), 'zt-fill-missing-count'),
         ),
