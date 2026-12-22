@@ -686,29 +686,33 @@ test.describe('version and update (RestoreMemberEngagement #4445)', () => {
     await page.goto('/page.html');
     await expect.poll(() => readRenderedName(page, 'macc1')).toBe('Jane Example');
 
-    const restarted = context.waitForEvent('serviceworker', (w) => w.url().startsWith(`chrome-extension://${extensionId}/`));
     // The worker stops inside this call, so the call itself may fail.
     await serviceWorker.evaluate(() => chrome.runtime.reload()).catch(() => undefined);
-    await restarted;
 
-    // Every answer to one request, for 2 seconds: the old content script must
-    // stay silent, and the new one (put back by `onInstalled`) must answer.
-    const answers = await page.evaluate(
-      () =>
-        new Promise<unknown[]>((resolve) => {
-          const requestId = crypto.randomUUID();
-          const seen: unknown[] = [];
-          window.addEventListener('message', (event) => {
-            const data = event.data as { source?: string; requestId?: string; response?: unknown } | null;
-            if (data?.source === 'zero-trust-translator-extension' && data.requestId === requestId) {
-              seen.push(data.response);
-            }
-          });
-          window.postMessage({ source: 'zero-trust-translator-page', requestId, request: { type: 'zt:version' } }, location.origin);
-          setTimeout(() => resolve(seen), 2000);
-        }),
-    );
-    expect(answers).toEqual([{ version: MANIFEST_VERSION }]);
+    // Every answer to one `zt:version` request within `ms`: the old content
+    // script must stay silent, and the new one (put back by `onInstalled`)
+    // must answer once.
+    const answersWithin = (ms: number) =>
+      page.evaluate(
+        (waitMs) =>
+          new Promise<unknown[]>((resolve) => {
+            const requestId = crypto.randomUUID();
+            const seen: unknown[] = [];
+            window.addEventListener('message', (event) => {
+              const data = event.data as { source?: string; requestId?: string; response?: unknown } | null;
+              if (data?.source === 'zero-trust-translator-extension' && data.requestId === requestId) {
+                seen.push(data.response);
+              }
+            });
+            window.postMessage({ source: 'zero-trust-translator-page', requestId, request: { type: 'zt:version' } }, location.origin);
+            setTimeout(() => resolve(seen), waitMs);
+          }),
+        ms,
+      );
+    // Playwright sends no new `serviceworker` event for a reloaded extension,
+    // so the test asks the page until the new content script answers.
+    await expect.poll(async () => (await answersWithin(500)).length, { timeout: 20_000 }).toBeGreaterThan(0);
+    expect(await answersWithin(2000)).toEqual([{ version: MANIFEST_VERSION }]);
     // The old content script takes back the names it drew.
     await expect.poll(() => readRenderedName(page, 'macc1')).toBeUndefined();
     await expect(page.getByTestId('marker-macc1')).toHaveText('Macc1');
