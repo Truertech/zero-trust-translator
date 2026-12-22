@@ -105,6 +105,8 @@ export type Request =
   | { type: 'lookupNames'; ids: string[] }
   | { type: 'zt:listCodes' }
   | { type: 'zt:openUnlock' }
+  | { type: 'zt:version' }
+  | { type: 'zt:checkForUpdate' }
   | { type: 'zt:encryptForSend'; operation: string; codes: string[]; peopleCount: number; origin: string }
   | { type: 'zt:getAllowRequest'; requestId: string }
   | { type: 'zt:resolveAllow'; requestId: string; decision: 'allow' | 'deny' }
@@ -190,6 +192,23 @@ export interface CodeView {
  * mistake "nothing to show yet" for "this list is empty".
  */
 export type ListCodesResult = { codes: CodeView[] } | { refused: 'locked' };
+
+/**
+ * `zt:version`: the version in the manifest, so the web app can tell this
+ * Translator is older than the page needs (RestoreMemberEngagement #4445).
+ * Version 1.0.17 and older do not know this request and give no answer.
+ */
+export interface VersionResult {
+  version: string;
+}
+
+/**
+ * `zt:checkForUpdate`: `updating` when the Chrome Web Store has a newer
+ * version, and the Translator restarts into it a few seconds later.
+ * `no-update` when the store has none, or Chrome refused the check because
+ * it was asked too often.
+ */
+export type CheckForUpdateResult = { result: 'updating' | 'no-update' };
 
 /** One row of the batch the walled Lambda decrypts. */
 export interface SendRow {

@@ -8,7 +8,7 @@
  * and each test starts a new fake `chrome` from a copy of its storage.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   CHECK_WINDOW_MS,
   DEFAULT_SETTINGS,
@@ -18,6 +18,7 @@ import {
   PASSWORD_LOCKOUT_MS,
   SETUP_KEY,
   UNLOCKED_KEY,
+  UPDATE_RELOAD_FALLBACK_MS,
   VAULT_KEY,
   createBackground,
   installBackground,
@@ -1061,8 +1062,96 @@ describe('the ceremony port', () => {
   });
 });
 
-describe('installBackground', () => {
-  it('registers the message, port and idle listeners and starts the worker', async () => {
+describe('the version and Update now (RestoreMemberEngagement #4445)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['locked', lockedWorld],
+    ['unlocked', unlockedWorld],
+  ])('answers the manifest version while the list is %s, with nothing from the list', async (_label, make) => {
+    const w = make();
+    expect(await w.send({ type: 'zt:version' }, CONTENT_SENDER)).toEqual({ version: '1.0.0' });
+  });
+
+  it('answers updating when the store has a newer version, and restarts after the fallback delay', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const w = lockedWorld();
+    w.chrome.updateCheck = { status: 'update_available', version: '1.0.18' };
+    expect(await w.send({ type: 'zt:checkForUpdate' }, CONTENT_SENDER)).toEqual({ result: 'updating' });
+    // The answer goes to the page before the restart.
+    expect(w.chrome.reloads).toBe(0);
+    vi.advanceTimersByTime(UPDATE_RELOAD_FALLBACK_MS - 1);
+    expect(w.chrome.reloads).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(w.chrome.reloads).toBe(1);
+  });
+
+  it('restarts once when the download finishes before the fallback delay', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const w = lockedWorld();
+    w.chrome.updateCheck = { status: 'update_available', version: '1.0.18' };
+    expect(await w.send({ type: 'zt:checkForUpdate' }, CONTENT_SENDER)).toEqual({ result: 'updating' });
+    w.bg.onUpdateAvailable();
+    vi.advanceTimersByTime(0);
+    expect(w.chrome.reloads).toBe(1);
+    vi.advanceTimersByTime(UPDATE_RELOAD_FALLBACK_MS);
+    expect(w.chrome.reloads).toBe(1);
+  });
+
+  it('does not restart when a download finishes that nobody asked for', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const w = unlockedWorld();
+    w.bg.onUpdateAvailable();
+    vi.advanceTimersByTime(UPDATE_RELOAD_FALLBACK_MS);
+    expect(w.chrome.reloads).toBe(0);
+  });
+
+  it.each([
+    ['the store has no newer version', { status: 'no_update' }],
+    ['Chrome refused a check asked too often', { status: 'throttled' }],
+    ['the check fails', new Error('Update check failed.')],
+  ])('answers no-update and does not restart when %s', async (_label, answer) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const w = unlockedWorld();
+    w.chrome.updateCheck = answer;
+    expect(await w.send({ type: 'zt:checkForUpdate' }, CONTENT_SENDER)).toEqual({ result: 'no-update' });
+    vi.advanceTimersByTime(UPDATE_RELOAD_FALLBACK_MS);
+    expect(w.chrome.reloads).toBe(0);
+  });
+
+  it('puts the content script back into every open tab of the matches after an update', async () => {
+    const w = unlockedWorld();
+    await w.bg.onInstalled({ reason: 'update' });
+    expect(w.chrome.queries).toEqual([{ url: ['https://app.example.org/*'] }]);
+    // Tab 2 refuses the script and tab 3 has no id: the other tab still gets it.
+    expect(w.chrome.injected).toEqual([
+      { tabId: 1, files: ['content.js'] },
+      { tabId: TAB_WITHOUT_CONTENT_SCRIPT, files: ['content.js'] },
+    ]);
+  });
+
+  it.each(['install', 'chrome_update', 'shared_module_update'])('puts no script into a tab when the reason is %s', async (reason) => {
+    const w = unlockedWorld();
+    await w.bg.onInstalled({ reason });
+    expect(w.chrome.queries).toEqual([]);
+    expect(w.chrome.injected).toEqual([]);
+  });
+
+  it.each([
+    ['no content scripts', undefined],
+    ['a content script with no files', [{ matches: ['https://app.example.org/*'] }]],
+    ['a content script with no matches', [{ js: ['content.js'] }]],
+  ])('puts no script into a tab when the manifest has %s', async (_label, contentScripts) => {
+    const w = unlockedWorld();
+    w.chrome.api.runtime.getManifest = () => ({ version: '1.0.0', ...(contentScripts ? { content_scripts: contentScripts } : {}) });
+    await w.bg.onInstalled({ reason: 'update' });
+    expect(w.chrome.injected).toEqual([]);
+  });
+});
+
+describe('installBackground', () => {  it('registers the message, port and idle listeners and starts the worker', async () => {
     const chrome = FakeChrome.from(fx.unlocked);
     installBackground(chrome.api);
     await vi.waitFor(() => expect(chrome.idleIntervals).toEqual([900]));
@@ -1081,5 +1170,11 @@ describe('installBackground', () => {
 
     chrome.idleListeners[0]!('idle');
     await vi.waitFor(() => expect(chrome.session.data).toEqual({ [LOCK_REASON_KEY]: 'idle' }));
+
+    chrome.installedListeners[0]!({ reason: 'update' });
+    await vi.waitFor(() => expect(chrome.injected).toHaveLength(2));
+    chrome.updateAvailableListeners[0]!({ version: '1.0.18' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(chrome.reloads).toBe(0);
   });
 });

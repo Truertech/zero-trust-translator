@@ -26,9 +26,13 @@ else.
 - The content script never gets the data key. It asks the service worker for
   the names of the markers on the page and gets nothing while the list is
   locked.
-- The extension's only permissions are `storage` and `idle`. It has no
-  `host_permissions`, no network call, no remote font or image, no analytics
-  and no `chrome.storage.sync`.
+- The extension's only permissions are `storage`, `idle` and `scripting`.
+  Its `host_permissions` are the two branch platform sites of the content
+  script matches and nothing more, so Chrome shows no new warning. The
+  service worker uses them for one thing: after an update, it puts the new
+  content script into the platform tabs that are already open. The
+  extension has no network call, no remote font or image, no analytics and
+  no `chrome.storage.sync`.
 - The popup imports `people.csv` (the wipe download), a NationBuilder
   Export CSV, an encrypted `.ztbackup` file, or any CSV with a `username` or
   `reference` column. A NationBuilder row is matched by NationBuilder id
@@ -105,6 +109,27 @@ of this extension. The dev build (`npm run build:dev`) pins a key for
 `http://localhost/*` only when `ZT_WALLED_DEV_ORIGIN`, `ZT_WALLED_DEV_KEY_ID`
 and `ZT_WALLED_DEV_PUBLIC_KEY` are all set; a release build never reads
 those variables at all.
+
+## Version check and Update now
+
+The web app needs a Translator that knows every `zt:` request the page
+sends (RestoreMemberEngagement #4445).
+
+- `zt:version` answers `{ version }`, the version in the manifest. It
+  answers while the list is locked too, and carries nothing from the list.
+  Version 1.0.17 and older do not know this request and give no answer, so
+  the page reads no answer as "too old".
+- `zt:checkForUpdate` asks the Chrome Web Store for a newer version
+  (`chrome.runtime.requestUpdateCheck`). It answers `{ result: 'updating' }`
+  when the store has one, and the Translator restarts into it when the
+  download finishes, or after 3 seconds. It answers
+  `{ result: 'no-update' }` when the store has none, or when Chrome refused
+  the check because it was asked too often.
+- After an update, the service worker puts the new content script into
+  every platform tab that is already open (`chrome.scripting`), so the page
+  that asked for the update gets an answer without a reload. The old
+  content script stays silent from then on, and the names it drew go back to
+  the page's own text. The list starts locked after the restart.
 
 ## Branch finance
 

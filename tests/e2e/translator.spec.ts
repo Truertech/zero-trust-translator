@@ -666,3 +666,68 @@ test.describe('branch finance', () => {
     }
   });
 });
+
+test.describe('version and update (RestoreMemberEngagement #4445)', () => {
+  const MANIFEST_VERSION: string = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'manifest.json'), 'utf8')).version;
+
+  test('zt:version answers the manifest version through the page relay while the list is locked', async ({ context, extensionId }) => {
+    const popup = await setUpWithPeople(context, extensionId);
+    await popup.getByTestId('zt-lock').click();
+    await expect(popup.getByTestId('zt-locked')).toBeVisible();
+    const page = await context.newPage();
+    await page.goto('/page.html');
+
+    expect(await postToTranslator(page, { type: 'zt:version' })).toEqual({ version: MANIFEST_VERSION });
+  });
+
+  test('after the extension restarts, the open tab gets one answer from the new content script, with no reload', async ({ context, extensionId, serviceWorker }) => {
+    await setUpWithPeople(context, extensionId);
+    const page = await context.newPage();
+    await page.goto('/page.html');
+    await expect.poll(() => readRenderedName(page, 'macc1')).toBe('Jane Example');
+
+    // With developer mode off, Chrome disables an unpacked extension when it
+    // reloads ("unsupportedDeveloperExtension"), so turn developer mode on first.
+    const extensionsPage = await context.newPage();
+    await extensionsPage.goto('chrome://extensions/');
+    await extensionsPage.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          (chrome as unknown as { developerPrivate: { updateProfileConfiguration(update: { inDeveloperMode: boolean }, done: () => void): void } })
+            .developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }, resolve),
+        ),
+    );
+    await extensionsPage.close();
+
+    // The worker stops inside this call, so the call itself may fail.
+    await serviceWorker.evaluate(() => chrome.runtime.reload()).catch(() => undefined);
+
+    // Every answer to one `zt:version` request within `ms`: the old content
+    // script must stay silent, and the new one (put back by `onInstalled`)
+    // must answer once.
+    const answersWithin = (ms: number) =>
+      page.evaluate(
+        (waitMs) =>
+          new Promise<unknown[]>((resolve) => {
+            const requestId = crypto.randomUUID();
+            const seen: unknown[] = [];
+            window.addEventListener('message', (event) => {
+              const data = event.data as { source?: string; requestId?: string; response?: unknown } | null;
+              if (data?.source === 'zero-trust-translator-extension' && data.requestId === requestId) {
+                seen.push(data.response);
+              }
+            });
+            window.postMessage({ source: 'zero-trust-translator-page', requestId, request: { type: 'zt:version' } }, location.origin);
+            setTimeout(() => resolve(seen), waitMs);
+          }),
+        ms,
+      );
+    // Playwright sends no new `serviceworker` event for a reloaded extension,
+    // so the test asks the page until the new content script answers.
+    await expect.poll(async () => (await answersWithin(500)).length, { timeout: 20_000 }).toBeGreaterThan(0);
+    expect(await answersWithin(2000)).toEqual([{ version: MANIFEST_VERSION }]);
+    // The old content script takes back the names it drew.
+    await expect.poll(() => readRenderedName(page, 'macc1')).toBeUndefined();
+    await expect(page.getByTestId('marker-macc1')).toHaveText('Macc1');
+  });
+});
