@@ -106,6 +106,43 @@ of this extension. The dev build (`npm run build:dev`) pins a key for
 and `ZT_WALLED_DEV_PUBLIC_KEY` are all set; a release build never reads
 those variables at all.
 
+## Branch finance
+
+A Zero Trust branch keeps its finance records on the platform, but the
+platform never holds a donor's name or address, or the contents of a
+receipt or an invoice. The Translator holds them on the admin's computer.
+
+- `zt:enterDonor` opens the donor window. The admin types the donor's
+  name, address and electoral number there, not in the page. The
+  Translator saves the donor on the list with a `D-` code and answers the
+  page with the code only. A `data-zt-id` marker with that code shows the
+  name, as for a member.
+- `zt:getFileKeyStatus` says whether this computer holds the branch file
+  key that the page names. `zt:encryptFinanceFiles` opens the encrypt
+  window. The admin chooses the files there. Each file is encrypted with
+  the branch file key (AES-256-GCM), and the page gets the ciphertext and
+  an `F-` code for each file. When the branch has no key yet, the
+  Translator makes one and gives the page its key id and fingerprint only,
+  never the key. When the branch has a key that this computer does not
+  hold, the window asks for a key file or a backup, and the page gets
+  `{ refused: 'no-key' }` if the admin cancels.
+- `zt:openFinanceFile` decrypts a file the page downloaded and saves the
+  real file to Downloads. The file name is in the encrypted file, and a
+  marker with the `F-` code shows it.
+- `zt:startFinanceBulkExport` opens the export window. The admin chooses a
+  folder there. The page then sends each encrypted file
+  (`zt:financeBulkExportFile`) and each CSV report
+  (`zt:financeBulkExportCsv`), and the Translator writes the real files
+  into that folder, with the donor names filled in. `zt:finishFinanceBulkExport`
+  ends the export. Closing the window cancels it.
+- The popup shows the branch file keys on this computer. An admin exports
+  a key as a `.ztkey` file with a code, to give the key to another admin.
+  "Fill in names" writes a copy of a CSV report with the donor names,
+  addresses and electoral numbers from the list.
+- The popup and the encrypt window warn the admin when the last backup is
+  missing or old. The backup holds the branch file keys. Without a backup
+  or a key file, nobody can open the finance files if the computer is lost.
+
 ## Installing it
 
 Once published, install it from the Chrome Web Store listing (the
@@ -207,6 +244,9 @@ release workflow never calls it.
 | `src/popup.ts`, `src/popup.html`, `src/popup.css` | Setup, lock and unlock, the list, import, export. |
 | `src/options.ts`, `src/options.html`, `src/options.css` | The Security page: unlock methods, locking, recovery, delete. |
 | `src/unlock.ts`, `src/unlock.html` | The tab that finishes a Windows Hello or key dialog when the popup closes. |
+| `src/background-finance.ts`, `src/finance-crypto.ts` | Branch finance: the donor, encrypt, open and export requests, the branch file key, the encrypted file and the key file. |
+| `src/donor.ts`, `src/encrypt.ts`, `src/saved.ts`, `src/export.ts` | The donor, encrypt, saved-file and folder export windows. |
+| `src/finance-ui.ts`, `src/fill-names.ts` | The finance parts of the popup and the windows, and "Fill in names". |
 | `src/csv.ts`, `src/import.ts` | The CSV reader, and the people.csv and NationBuilder import. |
 | `src/store.ts`, `src/password.ts` | The list rules, and the password rules. |
 | `scripts/build.mjs`, `scripts/zip.mjs` | The deterministic build. |

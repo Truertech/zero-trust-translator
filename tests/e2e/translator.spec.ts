@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BrowserContext, Page, Worker } from '@playwright/test';
@@ -478,5 +479,190 @@ test.describe('NationBuilder import', () => {
     await added.click();
     await expect(popup.getByTestId('zt-edit')).toContainText('NationBuilder ID');
     await expect(popup.getByTestId('zt-edit')).toContainText('ref-nb555');
+  });
+});
+
+// ---------------------------------------------------------------- branch finance (RestoreMemberEngagement #4407)
+
+/** Adds a marker to the page, as the platform renders a donor code or a file code. */
+async function addMarker(page: Page, id: string): Promise<void> {
+  await page.evaluate((markerId) => {
+    const span = document.createElement('span');
+    span.setAttribute('data-zt-id', markerId);
+    span.textContent = markerId.toUpperCase();
+    document.body.append(span);
+  }, id);
+}
+
+/** Saves a donor through the donor window and returns the code the page got. */
+async function enterDonor(context: BrowserContext, page: Page, name: string): Promise<string> {
+  const pending = postToTranslator<{ code?: string; refused?: string }>(page, { type: 'zt:enterDonor' } as Request);
+  const donorWindow = await context.waitForEvent('page');
+  await donorWindow.getByTestId('zt-donor-name').fill(name);
+  await donorWindow.getByTestId('zt-donor-address').fill('1 High Street');
+  await donorWindow.getByTestId('zt-donor-save').click();
+  const result = await pending;
+  if (!result.code) throw new Error(`zt:enterDonor refused: ${result.refused}`);
+  return result.code;
+}
+
+test.describe('branch finance', () => {
+  test('a list with no people still offers Lock, File keys, Fill in names and the last backup', async ({ context, extensionId }) => {
+    const popup = await openPopup(context, extensionId);
+    await setUpWithPassword(popup);
+    await expect(popup.getByTestId('zt-empty')).toBeVisible();
+    await expect(popup.getByTestId('zt-last-backup')).toHaveText('No backup yet');
+    await expect(popup.getByTestId('zt-fill-names')).toBeVisible();
+    await popup.getByTestId('zt-file-keys').click();
+    await expect(popup.getByTestId('zt-file-keys-screen')).toBeVisible();
+    await popup.reload();
+    await popup.getByTestId('zt-lock').click();
+    await expect(popup.getByTestId('zt-locked')).toBeVisible();
+  });
+
+  test('a donor typed in the donor window reaches the page as a code only, and the marker shows the name', async ({ context, extensionId }) => {
+    await setUpWithPeople(context, extensionId);
+    const page = await context.newPage();
+    await page.goto('/page.html');
+    const code = await enterDonor(context, page, 'Ada Donor');
+    expect(code).toMatch(/^D-[0-9A-Z]{5}$/);
+    await addMarker(page, code.toLowerCase());
+    await expect.poll(() => readRenderedName(page, code.toLowerCase())).toBe('Ada Donor');
+  });
+
+  test('a receipt chosen in the encrypt window reaches the page as ciphertext, and Open saves the real file', async ({ context, extensionId }) => {
+    await setUpWithPeople(context, extensionId);
+    const page = await context.newPage();
+    await page.goto('/page.html');
+    const downloads: Promise<import('@playwright/test').Download | null>[] = [];
+    // Only the saved window downloads; the encrypt window closes with no download, so its wait ends as null.
+    context.on('page', (opened) => downloads.push(opened.waitForEvent('download').catch(() => null)));
+
+    const pending = postToTranslator<any>(page, { type: 'zt:encryptFinanceFiles', operation: 'Attach receipts to claim', branchKey: null, branchName: 'Canterbury', maxBytes: 1024 } as Request);
+    const encryptWindow = await context.waitForEvent('page');
+    await expect(encryptWindow.getByTestId('zt-encrypt-operation')).toHaveText('Attach receipts to claim');
+    await expect(encryptWindow.getByTestId('zt-encrypt-new-key')).toBeVisible();
+    await expect(encryptWindow.getByTestId('zt-finance-backup-warning')).toContainText('No backup yet.');
+    await encryptWindow.getByTestId('zt-encrypt-file').setInputFiles({ name: 'receipt-tesco.txt', mimeType: 'text/plain', buffer: Buffer.from('tesco £12.40') });
+    await encryptWindow.getByTestId('zt-encrypt-encrypt').click();
+    const result = await pending;
+    expect(result.newKey.keyId).toMatch(/^K-/);
+    expect(result.files).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain('tesco');
+
+    const fileCode = result.files[0].fileName as string;
+    await addMarker(page, fileCode.toLowerCase());
+    await expect.poll(() => readRenderedName(page, fileCode.toLowerCase())).toBe('receipt-tesco.txt');
+
+    const opened = postToTranslator<any>(page, { type: 'zt:openFinanceFile', ...result.files[0] } as Request);
+    const savedWindow = await context.waitForEvent('page');
+    await expect(savedWindow.getByTestId('zt-saved-name')).toHaveText('receipt-tesco.txt');
+    expect(await opened).toEqual({ saved: true });
+    const download = (await downloads[downloads.length - 1])!;
+    expect(download.suggestedFilename()).toBe('receipt-tesco.txt');
+    expect(readFileSync((await download.path())!, 'utf8')).toBe('tesco £12.40');
+  });
+
+  test('the folder export writes the decrypted files and the filled CSV into the folder the admin chose', async ({ context, extensionId }) => {
+    await setUpWithPeople(context, extensionId);
+    const page = await context.newPage();
+    await page.goto('/page.html');
+    const code = await enterDonor(context, page, 'Ada Donor');
+    const pendingEncrypt = postToTranslator<any>(page, { type: 'zt:encryptFinanceFiles', operation: 'Attach', branchKey: null, branchName: '', maxBytes: 1024 } as Request);
+    const encryptWindow = await context.waitForEvent('page');
+    await encryptWindow.getByTestId('zt-encrypt-file').setInputFiles({ name: 'receipt.txt', mimeType: 'text/plain', buffer: Buffer.from('paid') });
+    await encryptWindow.getByTestId('zt-encrypt-encrypt').click();
+    const { files } = await pendingEncrypt;
+
+    const started = postToTranslator<any>(page, { type: 'zt:startFinanceBulkExport', label: 'Finance files 2026', fileCount: 1, fileBytes: 4, csvCount: 1 } as Request);
+    const exportWindow = await context.waitForEvent('page');
+    await expect(exportWindow.getByTestId('zt-export-counts')).toHaveText('1 file (4 B) and 1 CSV file');
+    // The test stands a folder of the origin private file system in for the folder picker.
+    await exportWindow.evaluate(() => {
+      (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker = async () =>
+        (await navigator.storage.getDirectory()).getDirectoryHandle('finance-export', { create: true });
+    });
+    await exportWindow.getByTestId('zt-export-choose').click();
+    await expect(exportWindow.getByTestId('zt-export-folder')).toHaveText('finance-export');
+    await expect(exportWindow.getByTestId('zt-export-fill')).toBeChecked();
+    await exportWindow.getByTestId('zt-export-start').click();
+    expect(await started).toEqual({ ready: true });
+
+    expect(await postToTranslator(page, { type: 'zt:financeBulkExportFile', ...files[0] } as Request)).toEqual({ saved: true });
+    expect(await postToTranslator(page, { type: 'zt:financeBulkExportCsv', fileName: 'donations.csv', csv: `Donor,Amount\n${code},600.00\n` } as Request)).toEqual({ saved: true });
+    expect(await postToTranslator(page, { type: 'zt:finishFinanceBulkExport', failedCount: 0 } as Request)).toEqual({ saved: true });
+    await expect(exportWindow.getByTestId('zt-export-summary')).toHaveText('1 file and 1 CSV file in finance-export');
+
+    const written = await exportWindow.evaluate(async () => {
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('finance-export');
+      const out: Record<string, string> = {};
+      for (const name of ['receipt.txt', 'donations.csv']) out[name] = await (await (await folder.getFileHandle(name)).getFile()).text();
+      return out;
+    });
+    expect(written).toEqual({ 'receipt.txt': 'paid', 'donations.csv': 'Donor,Amount\nAda Donor,600.00\n' });
+  });
+
+  test('the popup shows the backup reminder until a backup is exported, and Fill in names saves a filled copy', async ({ context, extensionId }) => {
+    const popup = await setUpWithPeople(context, extensionId);
+    await expect(popup.getByTestId('zt-backup-reminder')).toContainText('No backup yet.');
+    const page = await context.newPage();
+    await page.goto('/page.html');
+    const code = await enterDonor(context, page, 'Ada Donor');
+
+    await popup.reload();
+    await popup.getByTestId('zt-fill-names').click();
+    await popup.getByTestId('zt-fill-file').setInputFiles({ name: 'ec-report.csv', mimeType: 'text/csv', buffer: Buffer.from(`Donor,Amount\n${code},600.00\nD-NOPE1,1.00\n`) });
+    await expect(popup.getByTestId('zt-fill-found-count')).toHaveText('1');
+    await expect(popup.getByTestId('zt-fill-missing-count')).toHaveText('1');
+    const [download] = await Promise.all([popup.waitForEvent('download'), popup.getByTestId('zt-fill-save').click()]);
+    expect(download.suggestedFilename()).toBe('ec-report-filled.csv');
+    expect(readFileSync((await download.path())!, 'utf8')).toBe('Donor,Amount,Address\nAda Donor,600.00,1 High Street\nD-NOPE1,1.00,\n');
+
+    await expect(popup.getByTestId('zt-main')).toBeVisible();
+    await popup.getByTestId('zt-backup-reminder-export').click();
+    await Promise.all([popup.waitForEvent('download'), popup.getByTestId('zt-export-save').click()]);
+    await expect(popup.getByTestId('zt-main')).toBeVisible();
+    await expect(popup.getByTestId('zt-backup-reminder')).toHaveCount(0);
+  });
+
+  test('a key file exported from the key screen opens on a second profile with its code', async ({ context, extensionId, baseURL }) => {
+    const popup = await setUpWithPeople(context, extensionId);
+    const page = await context.newPage();
+    await page.goto('/page.html');
+    const pending = postToTranslator<any>(page, { type: 'zt:encryptFinanceFiles', operation: 'Attach', branchKey: null, branchName: 'Canterbury', maxBytes: 1024 } as Request);
+    const encryptWindow = await context.waitForEvent('page');
+    await encryptWindow.getByTestId('zt-encrypt-file').setInputFiles({ name: 'r.txt', mimeType: 'text/plain', buffer: Buffer.from('r') });
+    await encryptWindow.getByTestId('zt-encrypt-encrypt').click();
+    const { newKey } = await pending;
+
+    await popup.reload();
+    await popup.getByTestId('zt-file-keys').click();
+    await expect(popup.getByTestId('zt-file-key')).toContainText(`${newKey.keyId} · ${newKey.fingerprint}`);
+    await expect(popup.getByTestId('zt-file-key-in-backup')).toHaveText('No');
+    const [download] = await Promise.all([popup.waitForEvent('download'), popup.getByTestId('zt-export-key-file').click()]);
+    const code = (await popup.getByTestId('zt-key-file-code-group').allInnerTexts()).join('');
+    const keyFilePath = (await download.path())!;
+
+    const secondDir = mkdtempSync(join(tmpdir(), 'zt-profile-'));
+    const second = await launch(secondDir);
+    try {
+      await setUpWithPassword(await openPopup(second, extensionId));
+      // The second computer has no key yet: the encrypt window shows board F6.
+      const secondPage = await second.newPage();
+      await secondPage.goto(`${baseURL}/page.html`);
+      // The request stays open until the profile closes, which rejects it.
+      void postToTranslator(secondPage, { type: 'zt:encryptFinanceFiles', operation: 'Attach', branchKey: newKey, branchName: 'Canterbury', maxBytes: 1024 } as Request).catch(() => undefined);
+      const noKey = await second.waitForEvent('page');
+      await expect(noKey.getByTestId('zt-encrypt-no-key')).toBeVisible();
+      // The key file inputs show only after "Import key file".
+      await noKey.getByTestId('zt-keyfile-open').click();
+      await noKey.getByTestId('zt-keyfile-file').setInputFiles(keyFilePath);
+      await noKey.getByTestId('zt-keyfile-code').fill(code);
+      await noKey.getByTestId('zt-keyfile-import').click();
+      await expect(noKey.getByTestId('zt-encrypt-key')).toHaveText(`${newKey.keyId} · ${newKey.fingerprint}`);
+    } finally {
+      await second.close();
+      rmSync(secondDir, { recursive: true, force: true });
+    }
   });
 });

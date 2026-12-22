@@ -60,6 +60,31 @@ calling a server itself.
 - Deny, closing the Allow window with no decision, and a locked list all
   refuse before anything is encrypted.
 
+## The branch file key
+
+Branch finance (see `README.md`) encrypts receipts and invoices on the
+admin's computer before the web app uploads them.
+
+- The branch file key is 32 random bytes, made by this extension. It is
+  stored in the encrypted vault and in the backup file, never in clear.
+  No message this extension answers gives the key to a page. A page gets
+  only the key id and the fingerprint (the first 4 bytes of the SHA-256 of
+  the key).
+- Each file is encrypted with AES-256-GCM under the branch file key, with
+  a fresh IV. The real file name and type are inside the ciphertext. The
+  platform stores the ciphertext under an `F-` code.
+- The admin chooses each file in a window this extension opens, not in
+  the page, so the page never reads the file. A donor's name and address
+  are typed in a window of this extension for the same reason.
+- A key file (`.ztkey`) holds the key wrapped the same way as a recovery
+  code wraps the data key, under a new 160-bit code. The code is shown
+  once, and is never in the file. A key
+  file whose fingerprint does not match the key it opens to is refused.
+  Exporting a key file needs a recent check of the admin's unlock method.
+- The folder export writes only into the folder the admin chose in the
+  export window, and never overwrites a file: a name that is taken gets a
+  number.
+
 ## Reporting a problem
 
 Open an issue in this repository:

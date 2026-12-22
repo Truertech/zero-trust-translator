@@ -36,6 +36,7 @@ import {
   type StateView,
 } from './messages';
 import { passwordAccepted } from './password';
+import { createFinance } from './background-finance';
 import { canText } from './consent';
 import { normaliseUkMobile } from './phone-number';
 import { encryptBatch } from './send-crypto';
@@ -52,7 +53,7 @@ import {
   makeRawDataKey,
   makeRecoveryCode,
   makeRecoveryMethod,
-  openBackup,
+  openBackupWithFinance,
   openCodeHistory,
   openList,
   openWithSecret,
@@ -95,6 +96,7 @@ const MESSAGES: Record<ErrorCode, string> = {
   'last-method': 'The last way to unlock the list cannot be removed.',
   'not-found': 'That was not found.',
   'bad-file': 'This file is not a Zero Trust Translator backup.',
+  'no-key': 'This computer does not have the branch file key.',
 };
 
 const WRONG_SECRET_MESSAGES: Record<SecretMessage['type'], string> = {
@@ -114,6 +116,7 @@ interface Port {
   name: string;
   onMessage: { addListener(fn: (message: unknown) => void): void };
   onDisconnect: { addListener(fn: () => void): void };
+  postMessage?(message: unknown): void;
 }
 
 export interface MessageSender {
@@ -346,6 +349,27 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
       }),
     );
   }
+
+  const finance = createFinance({
+    getURL: (path) => api.runtime.getURL(path),
+    windows: api.windows,
+    now,
+    serialize,
+    openUnlocked: async () => {
+      const current = await vault();
+      const open = current ? await unlocked() : undefined;
+      return current && open ? { vault: current, rawDataKey: fromBase64(open.dataKey) } : null;
+    },
+    requireUnlocked,
+    requireRecentCheck,
+    people,
+    writePeople,
+    readVault: vault,
+    writeVault,
+    broadcast,
+    settings,
+    fail: (code, message) => new RequestError(code, message),
+  });
 
   async function lock(reason: LockReason): Promise<void> {
     await session.clear();
@@ -639,24 +663,26 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
       case 'importBackup': {
         const { vault: current, rawDataKey } = await requireUnlocked();
         const backup = parseBackup(String(request.text ?? ''));
-        let incoming: PersonRecord[];
+        let incoming: Awaited<ReturnType<typeof openBackupWithFinance>>;
         try {
-          incoming = await openBackup(backup, toSecret(request.secret));
+          incoming = await openBackupWithFinance(backup, toSecret(request.secret));
         } catch (error) {
           if (error instanceof WrongSecretError) {
             throw new RequestError('wrong-secret', WRONG_SECRET_MESSAGES[request.secret.type]);
           }
           throw error;
         }
-        const { people: next, result } = await importResultFor(await people(rawDataKey, current), incoming);
+        const { people: next, result } = await importResultFor(await people(rawDataKey, current), incoming.people);
         await writePeople(rawDataKey, current, next);
+        // A backup from another admin of the branch brings the branch file key with it.
+        await finance.mergeFinance(rawDataKey, incoming.finance);
         return { result };
       }
 
       case 'exportBackup': {
         const { vault: current, rawDataKey } = await requireRecentCheck();
         const stamp = new Date(now());
-        const text = await makeBackup(rawDataKey, current.methods, await people(rawDataKey, current), stamp);
+        const text = await makeBackup(rawDataKey, current.methods, await people(rawDataKey, current), stamp, await finance.financeOf(rawDataKey, current));
         await local.set({ [SETTINGS_KEY]: { ...(await settings()), lastBackupAt: stamp.toISOString() } });
         return { fileName: `zero-trust-translator-${stamp.toISOString().slice(0, 10)}.ztbackup`, text };
       }
@@ -733,7 +759,8 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
     // A marker matches a person by the username, or by the code: a
     // person with no username on the platform appears in the page
     // under the code the Translator minted for them.
-    for (const person of await people(fromBase64(open.dataKey), current)) {
+    const rawDataKey = fromBase64(open.dataKey);
+    for (const person of await people(rawDataKey, current)) {
       if (person.name === '') {
         continue;
       }
@@ -741,6 +768,12 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
         if (key !== '' && wanted.has(key)) {
           names[key] = person.name;
         }
+      }
+    }
+    // A finance file appears in the page under its file code: the marker shows the real file name.
+    for (const [code, name] of Object.entries(await finance.fileNames(rawDataKey, current))) {
+      if (wanted.has(code)) {
+        names[code] = name;
       }
     }
     return { phase: 'unlocked', names };
@@ -791,8 +824,9 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
       const list = await smsPeople(fromBase64(open.dataKey), current);
       // A `ref-` username is a wipe reference, not a platform username
       //: it is the code, and the username is reported empty.
+      // A donor is never texted: the codes table is for SMS only.
       return {
-        codes: list.map((p) => ({
+        codes: list.filter((p) => p.kind !== 'donor').map((p) => ({
           code: p.code,
           username: isRefCode(usernameKey(p.username)) ? '' : p.username,
           // False for a person NationBuilder consent bars from texts, as for a
@@ -1007,7 +1041,7 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
     return {};
   }
 
-  /** A window closed with no `zt:resolveAllow`: the same outcome as Deny. */
+  /** A window closed with no `zt:resolveAllow`: the same outcome as Deny. The finance windows settle the same way. */
   function onWindowRemoved(windowId: number): void {
     for (const [id, entry] of pendingAllow) {
       if (entry.windowId === windowId) {
@@ -1015,6 +1049,7 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
         entry.resolve({ refused: 'denied' });
       }
     }
+    finance.onWindowRemoved(windowId);
   }
 
   function fromExtensionPage(sender: MessageSender): boolean {
@@ -1069,8 +1104,26 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
       await openUnlockEntry();
       return { opened: true };
     }
+    // The branch finance requests a content script relays from the page (background-finance.ts).
+    const fromPage = finance.fromPage(request);
+    if (fromPage) {
+      try {
+        return await fromPage;
+      } catch (error) {
+        return failure(error);
+      }
+    }
     if (!fromExtensionPage(sender)) {
       return { ok: false, error: 'forbidden', message: MESSAGES.forbidden } satisfies Failure;
+    }
+    // Only the finance windows and the popup send these.
+    const fromExtension = finance.fromExtension(request);
+    if (fromExtension) {
+      try {
+        return { ok: true, ...((await fromExtension) as object) };
+      } catch (error) {
+        return failure(error);
+      }
     }
     // Only the Allow window itself sends these.
     if (request.type === 'zt:getAllowRequest') {
@@ -1124,6 +1177,9 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
    * keeps focus through the dialog.
    */
   function onCeremonyPort(port: Port): void {
+    if (finance.onPort(port)) {
+      return;
+    }
     if (port.name !== CEREMONY_PORT) {
       return;
     }
