@@ -105,6 +105,16 @@ export class FakeChrome {
   readonly windowsRemoved: number[] = [];
   windowRemovedListeners: ((windowId: number) => void)[] = [];
   private nextWindowId = 1;
+  /** What `runtime.requestUpdateCheck` answers; an Error makes it reject. */
+  updateCheck: { status: string; version?: string } | Error = { status: 'no_update' };
+  /** How many times `runtime.reload` ran. */
+  reloads = 0;
+  updateAvailableListeners: ((details: { version: string }) => void)[] = [];
+  installedListeners: ((details: { reason: string }) => void)[] = [];
+  /** Every `tabs.query` query. */
+  readonly queries: object[] = [];
+  /** Every `scripting.executeScript` call, including the one that rejects. */
+  readonly injected: { tabId: number; files: string[] }[] = [];
 
   /** Simulates the admin closing an Allow window, as Chrome fires `onRemoved` for any reason. */
   fireWindowRemoved(windowId: number): void {
@@ -115,9 +125,29 @@ export class FakeChrome {
     runtime: {
       id: EXTENSION_ID,
       getURL: (path: string) => `${EXTENSION_ORIGIN}${path}`,
-      getManifest: () => ({ version: '1.0.0' }),
+      getManifest: () => ({ version: '1.0.0', content_scripts: [{ matches: ['https://app.example.org/*'], js: ['content.js'] }] }),
       onMessage: { addListener: (fn) => void this.messageListeners.push(fn) },
       onConnect: { addListener: (fn) => void this.connectListeners.push(fn as (port: FakePort) => void) },
+      requestUpdateCheck: async () => {
+        if (this.updateCheck instanceof Error) {
+          throw this.updateCheck;
+        }
+        return { ...this.updateCheck };
+      },
+      reload: () => {
+        this.reloads += 1;
+      },
+      onUpdateAvailable: { addListener: (fn) => void this.updateAvailableListeners.push(fn) },
+      onInstalled: { addListener: (fn) => void this.installedListeners.push(fn) },
+    },
+    scripting: {
+      executeScript: async (injection: { target: { tabId: number }; files: string[] }) => {
+        this.injected.push({ tabId: injection.target.tabId, files: injection.files });
+        if (injection.target.tabId === TAB_WITHOUT_CONTENT_SCRIPT) {
+          throw new Error('Cannot access contents of the page.');
+        }
+        return [];
+      },
     },
     storage: { local: this.local, session: this.session },
     idle: {
@@ -125,7 +155,10 @@ export class FakeChrome {
       onStateChanged: { addListener: (fn) => void this.idleListeners.push(fn) },
     },
     tabs: {
-      query: async () => structuredClone(this.tabs),
+      query: async (query: object) => {
+        this.queries.push(query);
+        return structuredClone(this.tabs);
+      },
       sendMessage: async (tabId: number, message: unknown) => {
         this.sent.push({ tabId, message });
         if (tabId === TAB_WITHOUT_CONTENT_SCRIPT) {

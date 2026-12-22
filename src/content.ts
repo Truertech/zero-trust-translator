@@ -278,6 +278,10 @@ async function refresh(): Promise<void> {
   if (run !== generation) {
     return; // A newer refresh started while this one waited for the answer.
   }
+  if (orphaned()) {
+    stopOrphan();
+    return;
+  }
   let shown = 0;
   for (const el of elements) {
     if (render(el, names)) {
@@ -336,6 +340,9 @@ const PAGE_REQUEST_TYPES: ReadonlySet<string> = new Set([
   'zt:financeBulkExportFile',
   'zt:financeBulkExportCsv',
   'zt:finishFinanceBulkExport',
+  // RestoreMemberEngagement #4445: the version check and Update now.
+  'zt:version',
+  'zt:checkForUpdate',
 ]);
 
 interface PageRequestEnvelope {
@@ -356,10 +363,48 @@ function isPageRequestEnvelope(data: unknown): data is PageRequestEnvelope {
   );
 }
 
+/**
+ * True when the extension restarted (an update, or a reload) after this
+ * script started. Chrome then puts a new content script into the tab
+ * (`onInstalled` in `background.ts`), and this one can no longer reach the
+ * service worker.
+ */
+function orphaned(): boolean {
+  return !chrome.runtime?.id;
+}
+
+let observer: MutationObserver | null = null;
+
+/**
+ * Stops an orphaned script drawing over the page, so only the new script
+ * draws the badge. The names this script drew go back to the page's own
+ * text: the new script starts locked, and a shadow root cannot be taken
+ * over, so the new script draws names again only after a page reload.
+ */
+function stopOrphan(): void {
+  observer?.disconnect();
+  observer = null;
+  generation += 1;
+  for (const el of document.querySelectorAll(MARKER_SELECTOR)) {
+    render(el, {});
+  }
+  renderStatus('locked', 0);
+  badge?.host.remove();
+  badge = null;
+}
+
+const NO_ANSWER = Symbol('no answer');
+
 async function relayToBackground(request: Request): Promise<unknown> {
   try {
     return await chrome.runtime.sendMessage({ ...request, origin: location.origin });
   } catch {
+    if (orphaned()) {
+      // The new content script answers this request. An answer from here
+      // would reach the page first and tell it the Translator is gone.
+      stopOrphan();
+      return NO_ANSWER;
+    }
     return { ok: false, error: 'forbidden', message: 'The extension was reloaded or removed.' };
   }
 }
@@ -371,6 +416,9 @@ function startPageRelay(): void {
     }
     const { requestId, request } = event.data;
     void relayToBackground(request).then((response) => {
+      if (response === NO_ANSWER) {
+        return;
+      }
       window.postMessage({ source: EXTENSION_MESSAGE_SOURCE, requestId, response }, location.origin);
     });
   });
@@ -379,11 +427,16 @@ function startPageRelay(): void {
 function start(): void {
   startPageRelay();
   void refresh();
-  new MutationObserver((mutations) => {
+  observer = new MutationObserver((mutations) => {
+    if (orphaned()) {
+      stopOrphan();
+      return;
+    }
     if (touchesMarkers(mutations)) {
       scheduleRefresh();
     }
-  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-zt-id', 'data-zt-status'] });
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-zt-id', 'data-zt-status'] });
   // The service worker sends this after a lock, an unlock or a list change.
   chrome.runtime.onMessage.addListener((message: unknown) => {
     if ((message as { type?: string } | null)?.type === REFRESH_MESSAGE) {

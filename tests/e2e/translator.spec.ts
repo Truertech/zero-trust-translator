@@ -666,3 +666,51 @@ test.describe('branch finance', () => {
     }
   });
 });
+
+test.describe('version and update (RestoreMemberEngagement #4445)', () => {
+  const MANIFEST_VERSION: string = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'manifest.json'), 'utf8')).version;
+
+  test('zt:version answers the manifest version through the page relay while the list is locked', async ({ context, extensionId }) => {
+    const popup = await setUpWithPeople(context, extensionId);
+    await popup.getByTestId('zt-lock').click();
+    await expect(popup.getByTestId('zt-locked')).toBeVisible();
+    const page = await context.newPage();
+    await page.goto('/page.html');
+
+    expect(await postToTranslator(page, { type: 'zt:version' })).toEqual({ version: MANIFEST_VERSION });
+  });
+
+  test('after the extension restarts, the open tab gets one answer from the new content script, with no reload', async ({ context, extensionId, serviceWorker }) => {
+    await setUpWithPeople(context, extensionId);
+    const page = await context.newPage();
+    await page.goto('/page.html');
+    await expect.poll(() => readRenderedName(page, 'macc1')).toBe('Jane Example');
+
+    const restarted = context.waitForEvent('serviceworker', (w) => w.url().startsWith(`chrome-extension://${extensionId}/`));
+    // The worker stops inside this call, so the call itself may fail.
+    await serviceWorker.evaluate(() => chrome.runtime.reload()).catch(() => undefined);
+    await restarted;
+
+    // Every answer to one request, for 2 seconds: the old content script must
+    // stay silent, and the new one (put back by `onInstalled`) must answer.
+    const answers = await page.evaluate(
+      () =>
+        new Promise<unknown[]>((resolve) => {
+          const requestId = crypto.randomUUID();
+          const seen: unknown[] = [];
+          window.addEventListener('message', (event) => {
+            const data = event.data as { source?: string; requestId?: string; response?: unknown } | null;
+            if (data?.source === 'zero-trust-translator-extension' && data.requestId === requestId) {
+              seen.push(data.response);
+            }
+          });
+          window.postMessage({ source: 'zero-trust-translator-page', requestId, request: { type: 'zt:version' } }, location.origin);
+          setTimeout(() => resolve(seen), 2000);
+        }),
+    );
+    expect(answers).toEqual([{ version: MANIFEST_VERSION }]);
+    // The old content script takes back the names it drew.
+    await expect.poll(() => readRenderedName(page, 'macc1')).toBeUndefined();
+    await expect(page.getByTestId('marker-macc1')).toHaveText('Macc1');
+  });
+});

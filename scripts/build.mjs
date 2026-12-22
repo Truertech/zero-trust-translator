@@ -59,6 +59,9 @@ function buildManifest() {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf8'));
   if (isDev) {
     manifest.content_scripts[0].matches.push('http://localhost/*');
+    // The host permissions equal the content script matches, so the
+    // re-injection after an update (`onInstalled`) reaches the test pages too.
+    manifest.host_permissions.push('http://localhost/*');
     manifest.name = `${manifest.name} (dev)`;
     // A fixed test-only key (never the Chrome Web Store signing key), so an
     // unpacked dev build always loads at the same extension id

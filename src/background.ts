@@ -22,6 +22,7 @@ import {
   type AllowRequestView,
   type AutoLockMinutes,
   type CeremonyOp,
+  type CheckForUpdateResult,
   type EncryptForSendResult,
   type ErrorCode,
   type Failure,
@@ -34,6 +35,7 @@ import {
   type SendRow,
   type Settings,
   type StateView,
+  type VersionResult,
 } from './messages';
 import { passwordAccepted } from './password';
 import { createFinance } from './background-finance';
@@ -130,9 +132,20 @@ export interface ChromeApi {
   runtime: {
     id: string;
     getURL(path: string): string;
-    getManifest(): { version: string };
+    getManifest(): { version: string; content_scripts?: { matches?: string[]; js?: string[] }[] };
     onMessage: { addListener(fn: (message: unknown, sender: MessageSender, sendResponse: (r: unknown) => void) => boolean | void): void };
     onConnect: { addListener(fn: (port: Port) => void): void };
+    /** Asks the Chrome Web Store for a newer version. Chrome answers `throttled` when asked too often. */
+    requestUpdateCheck(): Promise<{ status: string; version?: string }>;
+    /** Restarts the extension. A downloaded update is installed by the restart. */
+    reload(): void;
+    /** Fires when Chrome has downloaded a newer version and waits for the worker to stop. */
+    onUpdateAvailable: { addListener(fn: (details: { version: string }) => void): void };
+    onInstalled: { addListener(fn: (details: { reason: string }) => void): void };
+  };
+  /** Puts the content script back into the open platform tabs after an update. */
+  scripting: {
+    executeScript(injection: { target: { tabId: number }; files: string[] }): Promise<unknown>;
   };
   storage: {
     local: StorageArea;
@@ -212,8 +225,17 @@ export interface Background {
   onIdleState(state: string): Promise<void>;
   onCeremonyPort(port: Port): void;
   onWindowRemoved(windowId: number): void;
+  onUpdateAvailable(): void;
+  onInstalled(details: { reason: string }): Promise<void>;
   start(): Promise<void>;
 }
+
+/**
+ * How long the worker waits for Chrome to finish the download of an update
+ * before it restarts anyway. The restart also waits this long so the page
+ * gets its `updating` answer before the worker stops.
+ */
+export const UPDATE_RELOAD_FALLBACK_MS = 3000;
 
 export function createBackground(api: ChromeApi, now: () => number = () => Date.now()): Background {
   const local = api.storage.local;
@@ -1104,6 +1126,14 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
       await openUnlockEntry();
       return { opened: true };
     }
+    // The version and the update check answer while the list is locked too,
+    // and carry nothing from the list (RestoreMemberEngagement #4445).
+    if (request.type === 'zt:version') {
+      return { version: api.runtime.getManifest().version } satisfies VersionResult;
+    }
+    if (request.type === 'zt:checkForUpdate') {
+      return await checkForUpdate();
+    }
     // The branch finance requests a content script relays from the page (background-finance.ts).
     const fromPage = finance.fromPage(request);
     if (fromPage) {
@@ -1204,7 +1234,72 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
     await applyIdleInterval();
   }
 
-  return { handle, onIdleState, onCeremonyPort, onWindowRemoved, start };
+  // Set when the page asked for an update and Chrome found one, so the
+  // download finishing restarts the worker at once. With no ask, Chrome
+  // installs a downloaded update itself when the worker next stops.
+  let restartPending = false;
+
+  function restartForUpdate(): void {
+    if (!restartPending) {
+      return;
+    }
+    restartPending = false;
+    api.runtime.reload();
+  }
+
+  async function checkForUpdate(): Promise<CheckForUpdateResult> {
+    let status: string;
+    try {
+      ({ status } = await api.runtime.requestUpdateCheck());
+    } catch {
+      return { result: 'no-update' };
+    }
+    if (status !== 'update_available') {
+      // `no_update`, or `throttled` after too many checks: the page says
+      // "No update is ready yet. Try again later." for both.
+      return { result: 'no-update' };
+    }
+    restartPending = true;
+    // After the delay, so `sendResponse` reaches the page before the worker stops.
+    setTimeout(restartForUpdate, UPDATE_RELOAD_FALLBACK_MS);
+    return { result: 'updating' };
+  }
+
+  function onUpdateAvailable(): void {
+    setTimeout(restartForUpdate, 0);
+  }
+
+  /**
+   * After an update Chrome does not put the new content script into the tabs
+   * that are already open, so a page that asked for the update would get no
+   * answer until it reloads. Put the content script back into every open tab
+   * of the manifest matches. The old content script in the tab stays silent
+   * (`content.ts`), so only the new one answers the page.
+   */
+  async function onInstalled(details: { reason: string }): Promise<void> {
+    if (details.reason !== 'update') {
+      return;
+    }
+    for (const script of api.runtime.getManifest().content_scripts ?? []) {
+      const files = script.js ?? [];
+      const matches = script.matches ?? [];
+      if (files.length === 0 || matches.length === 0) {
+        continue;
+      }
+      for (const tab of await api.tabs.query({ url: matches })) {
+        if (tab.id === undefined) {
+          continue;
+        }
+        try {
+          await api.scripting.executeScript({ target: { tabId: tab.id }, files });
+        } catch {
+          // A tab Chrome does not let an extension reach (an error page): the next page load runs the script.
+        }
+      }
+    }
+  }
+
+  return { handle, onIdleState, onCeremonyPort, onWindowRemoved, onUpdateAvailable, onInstalled, start };
 }
 
 /** Registers the listeners. Chrome needs them added on every start of the worker, at the top level. */
@@ -1217,6 +1312,8 @@ export function installBackground(api: ChromeApi): Background {
   api.runtime.onConnect.addListener((port) => background.onCeremonyPort(port));
   api.idle.onStateChanged.addListener((idleState) => void background.onIdleState(idleState));
   api.windows.onRemoved.addListener((windowId) => background.onWindowRemoved(windowId));
+  api.runtime.onUpdateAvailable.addListener(() => background.onUpdateAvailable());
+  api.runtime.onInstalled.addListener((details) => void background.onInstalled(details));
   void background.start();
   return background;
 }
