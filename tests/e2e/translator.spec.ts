@@ -686,6 +686,19 @@ test.describe('version and update (RestoreMemberEngagement #4445)', () => {
     await page.goto('/page.html');
     await expect.poll(() => readRenderedName(page, 'macc1')).toBe('Jane Example');
 
+    // With developer mode off, Chrome disables an unpacked extension when it
+    // reloads ("unsupportedDeveloperExtension"), so turn developer mode on first.
+    const extensionsPage = await context.newPage();
+    await extensionsPage.goto('chrome://extensions/');
+    await extensionsPage.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          (chrome as unknown as { developerPrivate: { updateProfileConfiguration(update: { inDeveloperMode: boolean }, done: () => void): void } })
+            .developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }, resolve),
+        ),
+    );
+    await extensionsPage.close();
+
     // The worker stops inside this call, so the call itself may fail.
     await serviceWorker.evaluate(() => chrome.runtime.reload()).catch(() => undefined);
 
