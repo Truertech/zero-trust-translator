@@ -220,11 +220,13 @@ describe('the Select donor window (zt:pickDonor)', () => {
     await addDonor('Ada Example');
     ok(await w.ext({ type: 'addPerson', username: 'Macc1', email: 'jane@example.org' }));
     void w.page({ type: 'zt:pickDonor' });
-    const { requestId } = await openedWindow(w, 2);
+    const { requestId, windowId } = await openedWindow(w, 2);
     expect(await w.ext({ type: 'zt:resolvePickDonor', requestId, decision: 'pick', code: 'Macc1' })).toMatchObject({ ok: false, error: 'invalid' });
     expect(await w.ext({ type: 'zt:resolvePickDonor', requestId, decision: 'pick', code: 'D-NOPE1' })).toMatchObject({ ok: false, error: 'invalid' });
     expect(await w.ext({ type: 'zt:resolvePickDonor', requestId, decision: 'pick' })).toMatchObject({ ok: false, error: 'invalid' });
-    expect(w.chrome.windowsRemoved).toEqual([]);
+    // Window 1 is the Enter donor window of addDonor, which closes after Save.
+    // Only the pick window must stay open.
+    expect(w.chrome.windowsRemoved).not.toContain(windowId);
   }, SLOW);
 
   it('Cancel, or closing the window, gives the page denied; a second request while one is open is busy', async () => {
