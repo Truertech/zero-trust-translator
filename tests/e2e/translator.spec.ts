@@ -616,7 +616,7 @@ test.describe('branch finance', () => {
     await expect(popup.getByTestId('zt-fill-missing-count')).toHaveText('1');
     const [download] = await Promise.all([popup.waitForEvent('download'), popup.getByTestId('zt-fill-save').click()]);
     expect(download.suggestedFilename()).toBe('ec-report-filled.csv');
-    expect(readFileSync((await download.path())!, 'utf8')).toBe('Donor,Amount\nAda Donor,600.00\nD-NOPE1,1.00\n');
+    expect(readFileSync((await download.path())!, 'utf8')).toBe('Donor,Amount,Address\nAda Donor,600.00,1 High Street\nD-NOPE1,1.00,\n');
 
     await expect(popup.getByTestId('zt-main')).toBeVisible();
     await popup.getByTestId('zt-backup-reminder-export').click();
