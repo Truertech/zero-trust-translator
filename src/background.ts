@@ -170,6 +170,7 @@ export interface ChromeApi {
   windows: {
     create(createData: { url: string; type: 'popup'; width: number; height: number }): Promise<{ id?: number }>;
     remove(windowId: number): Promise<void>;
+    update(windowId: number, updateInfo: { focused: true; state: 'normal' }): Promise<unknown>;
     onRemoved: { addListener(fn: (windowId: number) => void): void };
   };
 }
@@ -880,17 +881,8 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
    */
   const pendingAllow = new Map<string, PendingAllow>();
 
-  /**
-   * True from the moment a `zt:encryptForSend` passes the busy check until
-   * its Allow window is answered or closed, or the request ends early. The
-   * check and the reservation run in one synchronous step, so two requests
-   * that arrive together cannot both open a window.
-   */
-  let allowReserved = false;
-
   function endAllow(requestId: string): void {
     pendingAllow.delete(requestId);
-    allowReserved = false;
   }
 
   /** The page's own wording for the operation, trimmed, or `null` when it is not a string of 1 to `MAX_SEND_OPERATION_LENGTH` characters. */
@@ -907,9 +899,9 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
   }
 
   /**
-   * Reserves the Allow slot, builds what the Allow window will show, then
-   * opens it and returns a promise that settles when the admin decides, or
-   * the window closes with no decision. Only the build (`prepareAllow`) runs
+   * Builds what the Allow window will show, then opens it and returns a
+   * promise that settles when the admin decides, or the window closes with
+   * no decision. Only the build (`prepareAllow`) runs
    * inside `serialize()`: it can mint a code or clean up a conflict and
    * persist it, the same write a CSV import makes, so that read-modify-write
    * must queue behind every other storage change rather than race it. The
@@ -918,27 +910,24 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
    * as long as the window stays open, so it runs outside the queue.
    */
   async function startEncryptForSend(request: Extract<Request, { type: 'zt:encryptForSend' }>): Promise<EncryptForSendResult> {
-    // One Allow window at a time: a second request while
-    // one is open is refused, and the open window stays as it is.
-    if (allowReserved) {
-      return { refused: 'busy' };
-    }
-    allowReserved = true;
-    let prepared: Awaited<ReturnType<typeof prepareAllow>>;
-    try {
-      prepared = await serialize(() => prepareAllow(request));
-    } catch (error) {
-      allowReserved = false;
-      throw error;
-    }
+    const prepared = await serialize(() => prepareAllow(request));
     if ('refused' in prepared) {
-      allowReserved = false;
+      // A locked list, an unknown origin or an invalid request leaves an open Allow window as it is.
       return prepared;
+    }
+    // One Allow window at a time (#4464): a new send replaces the open
+    // window, and the older send is refused as denied. This runs in one
+    // synchronous step with the open below, so two sends that arrive
+    // together leave one window.
+    for (const [id, open] of pendingAllow) {
+      endAllow(id);
+      closeAllowWindow(open);
+      open.resolve({ refused: 'denied' });
     }
     return awaitAllow(crypto.randomUUID(), prepared);
   }
 
-  /** Checks the request and builds what the Allow window shows. Runs inside `serialize()`, while the Allow slot is reserved. */
+  /** Checks the request and builds what the Allow window shows. Runs inside `serialize()`. */
   async function prepareAllow(
     request: Extract<Request, { type: 'zt:encryptForSend' }>,
   ): Promise<{ refused: 'locked' } | { refused: 'unknown-origin' } | Pick<PendingAllow, 'view' | 'codes' | 'walledKey'>> {
@@ -979,7 +968,10 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
     return { view, codes, walledKey };
   }
 
-  /** Opens the Allow window and settles when the admin decides or closes it. `endAllow` gives the slot back. */
+  /**
+   * Opens the Allow window and settles when the admin decides or closes it.
+   * A window whose send was replaced before its id arrived closes as soon as the id arrives.
+   */
   function awaitAllow(requestId: string, entry: Pick<PendingAllow, 'view' | 'codes' | 'walledKey'>): Promise<EncryptForSendResult> {
     const { view, codes, walledKey } = entry;
     return new Promise<EncryptForSendResult>((resolve, reject) => {
@@ -990,6 +982,8 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
           const entry = pendingAllow.get(requestId);
           if (entry) {
             entry.windowId = win.id;
+          } else if (win.id !== undefined) {
+            void api.windows.remove(win.id).catch(() => undefined);
           }
         })
         .catch((error: unknown) => {

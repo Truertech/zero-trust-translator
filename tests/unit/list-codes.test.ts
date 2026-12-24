@@ -403,20 +403,38 @@ describe('zt:encryptForSend follows the agreed rules', () => {
     expect(after.find((p) => p.username === 'Macc1')).toMatchObject({ firstName: 'Jane', lastName: 'Example' });
   });
 
-  it('refuses a second request with `busy` while an Allow window is open, and opens no second window', async () => {
+  it('a second request while an Allow window is open replaces it: the first send is denied, and only the second can be allowed', async () => {
     const codes = codesOf(await w.send<ListCodesResult>({ type: 'zt:listCodes' }));
     const first = sendFor([byUsername(codes, 'Macc1').code]);
-    const requestId = await requestIdOf(0);
-    expect(await sendFor([byUsername(codes, 'Macc2').code])).toEqual({ refused: 'busy' });
-    expect(w.chrome.windowsCreated).toHaveLength(1);
-
-    // The first window still works, and once it is answered a new request opens a window.
-    expectOk(await w.send({ type: 'zt:resolveAllow', requestId, decision: 'deny' }, ALLOW_SENDER));
+    const firstId = await requestIdOf(0);
+    // The worker records the window id one step after `windows.create` answers.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const second = sendFor([byUsername(codes, 'Macc2').code]);
     expect(await first).toEqual({ refused: 'denied' });
-    const third = sendFor([byUsername(codes, 'Macc2').code]);
-    const thirdId = await requestIdOf(1);
-    expectOk(await w.send({ type: 'zt:resolveAllow', requestId: thirdId, decision: 'deny' }, ALLOW_SENDER));
-    expect(await third).toEqual({ refused: 'denied' });
+    const secondId = await requestIdOf(1);
+    expect(w.chrome.windowsRemoved).toEqual([1]);
+    expect(await w.send({ type: 'zt:getAllowRequest', requestId: firstId }, ALLOW_SENDER)).toMatchObject({ ok: false, error: 'not-found' });
+    expect(await w.send({ type: 'zt:resolveAllow', requestId: firstId, decision: 'allow' }, ALLOW_SENDER)).toMatchObject({ ok: false, error: 'not-found' });
+
+    expectOk(await w.send({ type: 'zt:resolveAllow', requestId: secondId, decision: 'allow' }, ALLOW_SENDER));
+    const result = await second;
+    if (!('batch' in result)) {
+      throw new Error(`expected a batch, got ${JSON.stringify(result)}`);
+    }
+    expect((await decryptBatch(result.batch)).rows.map((r) => r.firstName)).toEqual(['Bob']);
+  });
+
+  it('a request refused as locked leaves the open Allow window as it is', async () => {
+    const codes = codesOf(await w.send<ListCodesResult>({ type: 'zt:listCodes' }));
+    const first = sendFor([byUsername(codes, 'Macc1').code]);
+    await requestIdOf(0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expectOk(await w.send({ type: 'lock' }));
+    expect(await sendFor([byUsername(codes, 'Macc2').code])).toEqual({ refused: 'locked' });
+    expect(w.chrome.windowsRemoved).toEqual([]);
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+    w.bg.onWindowRemoved(1);
+    expect(await first).toEqual({ refused: 'denied' });
   });
 
   it('a person deleted while the Allow window is open is refused as `changed`, not sent short of the shown count', async () => {
@@ -435,7 +453,7 @@ describe('zt:encryptForSend follows the agreed rules', () => {
   });
 });
 
-describe('zt:encryptForSend reserves the Allow slot at once', () => {
+describe('zt:encryptForSend keeps one Allow window', () => {
   let w: World;
 
   beforeEach(async () => {
@@ -453,15 +471,33 @@ describe('zt:encryptForSend reserves the Allow slot at once', () => {
     expectOk(await w.send({ type: 'zt:resolveAllow', requestId, decision: 'deny' }, ALLOW_SENDER));
   }
 
-  it('two requests sent together open one window, and the second is refused with `busy`', async () => {
+  it('two requests sent together leave one window: the first send is denied, and the second owns the window that stays', async () => {
     const codes = codesOf(await w.send<ListCodesResult>({ type: 'zt:listCodes' }));
     const jane = byUsername(codes, 'Macc1').code;
     const first = sendFor([jane]);
     const second = sendFor([jane]);
-    expect(await second).toEqual({ refused: 'busy' });
-    await denyWindow(0);
     expect(await first).toEqual({ refused: 'denied' });
-    expect(w.chrome.windowsCreated).toHaveLength(1);
+    await vi.waitFor(() => expect(w.chrome.windowsRemoved).toEqual([1]));
+    await denyWindow(1);
+    expect(await second).toEqual({ refused: 'denied' });
+    expect(w.chrome.windowsCreated).toHaveLength(2);
+  });
+
+  it('a window replaced before its id arrives closes as soon as the id arrives', async () => {
+    const jane = byUsername(codesOf(await w.send<ListCodesResult>({ type: 'zt:listCodes' })), 'Macc1').code;
+    w.chrome.holdCreate = true;
+    const first = sendFor([jane]);
+    await vi.waitFor(() => expect(w.chrome.heldCreates).toHaveLength(1));
+    const second = sendFor([jane]);
+    expect(await first).toEqual({ refused: 'denied' });
+    await vi.waitFor(() => expect(w.chrome.heldCreates).toHaveLength(2));
+    expect(w.chrome.windowsRemoved).toEqual([]);
+    w.chrome.heldCreates[0]!();
+    await vi.waitFor(() => expect(w.chrome.windowsRemoved).toEqual([1]));
+    w.chrome.heldCreates[1]!();
+    await denyWindow(1);
+    expect(await second).toEqual({ refused: 'denied' });
+    expect(w.chrome.windowsRemoved).toEqual([1, 2]);
   });
 
   it('gives the slot back after an origin with no pinned key, and after a refused request', async () => {

@@ -78,6 +78,7 @@ interface Port {
 interface WindowsApi {
   create(createData: { url: string; type: 'popup'; width: number; height: number }): Promise<{ id?: number }>;
   remove(windowId: number): Promise<void>;
+  update(windowId: number, updateInfo: { focused: true; state: 'normal' }): Promise<unknown>;
 }
 
 export interface FinanceDeps {
@@ -169,7 +170,10 @@ interface ExportSession {
   acks: Map<string, { resolve(): void; reject(error: Error): void }>;
 }
 
-type WindowEntry = DonorEntry | PickDonorEntry | EncryptEntry | SavedEntry;
+/** A donor or encrypt window: one at a time. */
+type StepEntry = DonorEntry | PickDonorEntry | EncryptEntry;
+
+type WindowEntry = StepEntry | SavedEntry;
 
 function text(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null;
@@ -197,9 +201,9 @@ function megabytes(bytes: number): string {
 }
 
 export function createFinance(deps: FinanceDeps): FinanceHandlers {
+  /** Every open window. At most one is a donor or encrypt window (`showStep`); the saved windows have no limit. */
   const pending = new Map<string, WindowEntry>();
-  /** One donor or encrypt window at a time. The saved window and the export have their own slots. */
-  let windowReserved = false;
+  /** The export has its own slot. */
   let exportSession: ExportSession | null = null;
 
   async function financeOf(rawDataKey: Bytes, vault: Vault): Promise<FinanceData> {
@@ -228,7 +232,15 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
     if (windowId !== undefined) void deps.windows.remove(windowId).catch(() => undefined);
   }
 
-  /** Opens a window for `entry` and records its id. A window that cannot open settles the entry as denied. */
+  /** Brings a window to the front, also when the admin minimised it. */
+  function focusWindow(windowId: number | undefined): void {
+    if (windowId !== undefined) void deps.windows.update(windowId, { focused: true, state: 'normal' }).catch(() => undefined);
+  }
+
+  /**
+   * Opens a window for `entry` and records its id. A window that cannot open settles the entry as denied.
+   * A window whose request ended before its id arrived (`showStep` replaced it) closes as soon as the id arrives.
+   */
   function openWindow(requestId: string, page: string, size: { width: number; height: number }, entry: WindowEntry, onFail: () => void): void {
     pending.set(requestId, entry);
     deps.windows
@@ -236,6 +248,7 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
       .then((win) => {
         const current = pending.get(requestId);
         if (current) current.windowId = win.id;
+        else closeWindow(win.id);
       })
       .catch(() => {
         pending.delete(requestId);
@@ -246,8 +259,44 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
   function endWindow(requestId: string): WindowEntry | undefined {
     const entry = pending.get(requestId);
     pending.delete(requestId);
-    if (entry && entry.kind !== 'saved') windowReserved = false;
     return entry;
+  }
+
+  /** True when `next` asks for the step the open window shows: the same request type, page origin and details. */
+  function sameStep(open: StepEntry, next: StepEntry): boolean {
+    if (open.kind !== next.kind || open.origin !== next.origin || open.operation !== next.operation) return false;
+    if (open.kind !== 'encrypt' || next.kind !== 'encrypt') return true;
+    return (
+      open.branchName === next.branchName &&
+      open.maxBytes === next.maxBytes &&
+      open.branchKey?.keyId === next.branchKey?.keyId &&
+      open.branchKey?.fingerprint === next.branchKey?.fingerprint
+    );
+  }
+
+  /**
+   * Shows the donor or encrypt window for a new request (#4464). The caller checks the lock first.
+   * - The open window shows the same step: it comes to the front and now answers the new request. The older request is refused as denied.
+   * - The open window shows another step: it closes, the older request is refused as denied, and the new window opens.
+   * The slot is taken in one synchronous step, so two requests that arrive together leave one window.
+   */
+  function showStep(entry: StepEntry, page: string, size: { width: number; height: number }): void {
+    let open: [string, StepEntry] | undefined;
+    for (const [id, current] of pending) if (current.kind !== 'saved') open = [id, current];
+    if (open && sameStep(open[1], entry)) {
+      const current = open[1];
+      const older = current.resolve;
+      Object.assign(current, { resolve: entry.resolve });
+      older({ refused: 'denied' });
+      focusWindow(current.windowId);
+      return;
+    }
+    if (open) {
+      endWindow(open[0]);
+      closeWindow(open[1].windowId);
+      open[1].resolve({ refused: 'denied' });
+    }
+    openWindow(crypto.randomUUID(), page, size, entry, () => entry.resolve({ refused: 'denied' }));
   }
 
   // ---------------------------------------------------------------- donor (board Z4)
@@ -262,15 +311,9 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
 
   async function enterDonor(request: RequestOf<'zt:enterDonor'>): Promise<EnterDonorResult> {
     const operation = donorOperation(request.operation);
-    if (windowReserved) return { refused: 'busy' };
     if (!(await deps.openUnlocked())) return { refused: 'locked' };
-    windowReserved = true;
-    const requestId = crypto.randomUUID();
     return new Promise<EnterDonorResult>((resolve) => {
-      openWindow(requestId, 'donor.html', DONOR_WINDOW, { kind: 'donor', origin: String(request.origin ?? ''), operation, windowId: undefined, resolve }, () => {
-        windowReserved = false;
-        resolve({ refused: 'denied' });
-      });
+      showStep({ kind: 'donor', origin: String(request.origin ?? ''), operation, windowId: undefined, resolve }, 'donor.html', DONOR_WINDOW);
     });
   }
 
@@ -313,15 +356,9 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
    */
   async function pickDonor(request: RequestOf<'zt:pickDonor'>): Promise<PickDonorResult> {
     const operation = donorOperation(request.operation);
-    if (windowReserved) return { refused: 'busy' };
     if (!(await deps.openUnlocked())) return { refused: 'locked' };
-    windowReserved = true;
-    const requestId = crypto.randomUUID();
     return new Promise<PickDonorResult>((resolve) => {
-      openWindow(requestId, 'donor.html', DONOR_WINDOW, { kind: 'pickDonor', origin: String(request.origin ?? ''), operation, windowId: undefined, resolve }, () => {
-        windowReserved = false;
-        resolve({ refused: 'denied' });
-      });
+      showStep({ kind: 'pickDonor', origin: String(request.origin ?? ''), operation, windowId: undefined, resolve }, 'donor.html', DONOR_WINDOW);
     });
   }
 
@@ -361,16 +398,9 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
     const branchKey = keyView(request.branchKey);
     if (!operation || branchName === null || branchKey === undefined) throw deps.fail('invalid');
     const maxBytes = typeof request.maxBytes === 'number' && request.maxBytes > 0 ? request.maxBytes : DEFAULT_FINANCE_MAX_BYTES;
-    if (windowReserved) return { refused: 'busy' };
     if (!(await deps.openUnlocked())) return { refused: 'locked' };
-    windowReserved = true;
-    const requestId = crypto.randomUUID();
     return new Promise<EncryptFinanceFilesResult>((resolve) => {
-      const entry: EncryptEntry = { kind: 'encrypt', origin: String(request.origin ?? ''), operation, branchName, branchKey, maxBytes, windowId: undefined, resolve };
-      openWindow(requestId, 'encrypt.html', ENCRYPT_WINDOW, entry, () => {
-        windowReserved = false;
-        resolve({ refused: 'denied' });
-      });
+      showStep({ kind: 'encrypt', origin: String(request.origin ?? ''), operation, branchName, branchKey, maxBytes, windowId: undefined, resolve }, 'encrypt.html', ENCRYPT_WINDOW);
     });
   }
 
@@ -518,13 +548,29 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
     const fileBytes = count(request.fileBytes);
     const csvCount = count(request.csvCount);
     if (!label || fileCount === null || fileBytes === null || csvCount === null) throw deps.fail('invalid');
-    if (exportSession) return { refused: 'busy' };
     if (!(await deps.openUnlocked())) return { refused: 'locked' };
+    const view: ExportSession['view'] = { kind: 'export', origin: String(request.origin ?? ''), label, fileCount, fileBytes, csvCount };
+    // One export window at a time (#4464). While it writes files, it comes to the front and the new request is refused as busy.
+    // Before the admin presses Start, the same export takes the open window over, and another export replaces it.
+    const open = exportSession;
+    if (open && (open.ready || sameExport(open.view, view))) {
+      focusWindow(open.windowId);
+      if (open.ready) return { refused: 'busy' };
+      return new Promise<StartFinanceBulkExportResult>((resolve) => {
+        const older = open.resolveStart;
+        open.resolveStart = resolve;
+        older?.({ refused: 'denied' });
+      });
+    }
+    if (open) {
+      endExport(open);
+      closeWindow(open.windowId);
+    }
     const requestId = crypto.randomUUID();
     return new Promise<StartFinanceBulkExportResult>((resolve) => {
       const session: ExportSession = {
         requestId,
-        view: { kind: 'export', origin: String(request.origin ?? ''), label, fileCount, fileBytes, csvCount },
+        view,
         windowId: undefined,
         port: null,
         ready: false,
@@ -538,10 +584,21 @@ export function createFinance(deps: FinanceDeps): FinanceHandlers {
       deps.windows
         .create({ url: deps.getURL(`export.html?requestId=${requestId}`), type: 'popup', ...ENCRYPT_WINDOW })
         .then((win) => {
-          session.windowId = win.id;
+          if (exportSession === session) session.windowId = win.id;
+          else closeWindow(win.id);
         })
         .catch(() => endExport(session));
     });
+  }
+
+  function sameExport(open: ExportSession['view'], next: ExportSession['view']): boolean {
+    return (
+      open.origin === next.origin &&
+      open.label === next.label &&
+      open.fileCount === next.fileCount &&
+      open.fileBytes === next.fileBytes &&
+      open.csvCount === next.csvCount
+    );
   }
 
   /** Ends the export. A page still waiting on the start, and every file still waiting to be written, are refused. */
