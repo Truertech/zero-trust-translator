@@ -8,11 +8,15 @@ import { CEREMONY_PORT, type MethodView, type StateView } from '../../src/messag
 import {
   RequestFailed,
   autoLockLabel,
+  backupTexts,
   call,
   ceremonyError,
   checkIsRecent,
+  exportRedrawNeeded,
   formatDay,
   hasPassword,
+  latestOnly,
+  methodsKey,
   minutesAgo,
   passkeySecret,
   passkeys,
@@ -119,6 +123,82 @@ describe('passkeys and hasPassword', () => {
   it('hasPassword is true only when a password method is set up', () => {
     expect(hasPassword(all)).toBe(true);
     expect(hasPassword(state({ methods: [HELLO, RECOVERY] }))).toBe(false);
+  });
+});
+
+describe('backupTexts', () => {
+  const ALL_OPENERS = 'Opens with your password, security key or recovery code, on any PC';
+  const PASSWORD_LINE = 'Opens with your password or recovery code, on any PC';
+  const KEY_LINE = 'Opens with your security key or recovery code, on any PC';
+  const RECOVERY_LINE = 'Opens with your recovery code only, on any PC';
+  const NOTE = 'Encrypted on this computer before it is saved.';
+  const HELLO_NOTE = 'Encrypted on this computer before it is saved. Windows Hello cannot open it on another PC.';
+
+  it.each([
+    ['Windows Hello only', [HELLO], RECOVERY_LINE, HELLO_NOTE, true],
+    ['password only', [PASSWORD], PASSWORD_LINE, NOTE, false],
+    ['security key only', [KEY], KEY_LINE, NOTE, false],
+    ['password and Windows Hello', [PASSWORD, HELLO], PASSWORD_LINE, HELLO_NOTE, false],
+    ['security key and Windows Hello', [KEY, HELLO], KEY_LINE, HELLO_NOTE, false],
+    ['password and security key', [PASSWORD, KEY], ALL_OPENERS, NOTE, false],
+    ['password, security key and Windows Hello', [PASSWORD, KEY, HELLO], ALL_OPENERS, HELLO_NOTE, false],
+  ] as const)('%s', (_name, methods, opensWith, note, recoveryOnly) => {
+    expect(backupTexts(state({ methods: [...methods, RECOVERY] }))).toEqual({ opensWith, note, recoveryOnly });
+  });
+
+  it('a security key with no credential id still counts as a security key', () => {
+    expect(backupTexts(state({ methods: [BARE_KEY, HELLO, RECOVERY] })).recoveryOnly).toBe(false);
+  });
+});
+
+describe('methodsKey', () => {
+  it('is the same for the same methods in any order', () => {
+    expect(methodsKey(state({ methods: [HELLO, RECOVERY] }))).toBe(methodsKey(state({ methods: [RECOVERY, HELLO] })));
+  });
+
+  it('changes when a method is added', () => {
+    expect(methodsKey(state({ methods: [HELLO, RECOVERY, PASSWORD] }))).not.toBe(methodsKey(state({ methods: [HELLO, RECOVERY] })));
+  });
+});
+
+describe('exportRedrawNeeded', () => {
+  const drawn = methodsKey(state({ methods: [HELLO, RECOVERY] }));
+
+  it('is false when the methods are the same, so the tick stays', () => {
+    expect(exportRedrawNeeded(drawn, state({ methods: [RECOVERY, HELLO] }))).toBe(false);
+  });
+
+  it('is true when a method was added', () => {
+    expect(exportRedrawNeeded(drawn, state({ methods: [HELLO, RECOVERY, PASSWORD] }))).toBe(true);
+  });
+
+  it('is false when another screen shows', () => {
+    expect(exportRedrawNeeded(null, state({ methods: [HELLO, RECOVERY, PASSWORD] }))).toBe(false);
+  });
+
+  it('is false when a newer re-read replaced this one', () => {
+    expect(exportRedrawNeeded(drawn, undefined)).toBe(false);
+  });
+});
+
+describe('latestOnly', () => {
+  it('drops the result of an earlier call that resolves after a later one', async () => {
+    const guard = latestOnly<string>();
+    let resolveFirst: (value: string) => void = () => {};
+    const first = guard(() => new Promise<string>((resolve) => (resolveFirst = resolve)));
+    let resolveSecond: (value: string) => void = () => {};
+    const second = guard(() => new Promise<string>((resolve) => (resolveSecond = resolve)));
+
+    resolveSecond('second reply');
+    resolveFirst('first reply');
+
+    await expect(second).resolves.toBe('second reply');
+    await expect(first).resolves.toBeUndefined();
+  });
+
+  it('keeps the result when only one call is in flight', async () => {
+    const guard = latestOnly<string>();
+    await expect(guard(() => Promise.resolve('only reply'))).resolves.toBe('only reply');
   });
 });
 

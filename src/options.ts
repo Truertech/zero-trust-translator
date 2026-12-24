@@ -484,8 +484,16 @@ function render(): void {
 }
 
 async function start(): Promise<void> {
+  // "Add a password" on Export backup opens this page at `#password`. Read once, then removed.
+  const openPassword = location.hash === '#password';
+  if (openPassword) {
+    history.replaceState(null, '', location.pathname);
+  }
   helloAvailable = await platformAuthenticatorAvailable();
   await reload();
+  if (openPassword && state.phase === 'unlocked') {
+    guarded('password', () => openPanel('password', passwordPanel()));
+  }
   // The list can lock or unlock from the popup while this page is open.
   chrome.storage.session.onChanged.addListener(() => {
     void getState().then((next) => {

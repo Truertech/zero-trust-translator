@@ -208,6 +208,26 @@ test.describe('storage and network', () => {
     expect(text).not.toContain('Jane');
   });
 
+  test('with a password only, Export backup names the password and the recovery code, and shows no recovery-only warning', async ({ context, extensionId }) => {
+    const popup = await setUpWithPeople(context, extensionId);
+    await popup.getByTestId('zt-export').click();
+
+    await expect(popup.getByTestId('zt-export-opens-with')).toHaveText('Opens with your password or recovery code, on any PC');
+    await expect(popup.getByTestId('zt-export-note')).toHaveText('Encrypted on this computer before it is saved.');
+    await expect(popup.getByTestId('zt-export-recovery-only')).toHaveCount(0);
+    await expect(popup.getByTestId('zt-export-save')).toBeEnabled();
+  });
+
+  test('the Security page at #password opens the password form and removes the hash', async ({ context, extensionId }) => {
+    await setUpWithPeople(context, extensionId);
+    const options = await context.newPage();
+    await options.goto(`chrome-extension://${extensionId}/options.html#password`);
+
+    await expect(options.getByTestId('zt-password-panel')).toBeVisible();
+    await expect(options.getByTestId('zt-password-new')).toBeVisible();
+    expect(new URL(options.url()).hash).toBe('');
+  });
+
   test('the extension makes no network request', async ({ context, extensionId, baseURL }) => {
     const requests: string[] = [];
     context.on('request', (request) => requests.push(request.url()));

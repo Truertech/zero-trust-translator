@@ -118,6 +118,67 @@ export function hasPassword(state: StateView): boolean {
   return state.methods.some((m) => m.type === 'password');
 }
 
+/** The texts of the Export backup screen for the unlock methods that are set up. */
+export interface BackupTexts {
+  /** The line under "Encrypted backup". */
+  opensWith: string;
+  /** The green note. */
+  note: string;
+  /** True when only the recovery code opens the backup: no password and no security key. */
+  recoveryOnly: boolean;
+}
+
+/**
+ * A backup holds a key for the password, each security key and the recovery
+ * code, never for Windows Hello (`makeBackup` in `vault.ts`), so these texts
+ * name only those.
+ */
+export function backupTexts(state: StateView): BackupTexts {
+  const password = hasPassword(state);
+  const key = passkeys(state, 'cross-platform').length > 0;
+  const hello = passkeys(state, 'platform').length > 0;
+  const opener = password && key ? 'password, security key or' : password ? 'password or' : key ? 'security key or' : null;
+  return {
+    opensWith: opener === null ? 'Opens with your recovery code only, on any PC' : `Opens with your ${opener} recovery code, on any PC`,
+    note: hello ? 'Encrypted on this computer before it is saved. Windows Hello cannot open it on another PC.' : 'Encrypted on this computer before it is saved.',
+    recoveryOnly: opener === null,
+  };
+}
+
+/** The unlock methods that are set up, as one string, to see whether they changed. */
+export function methodsKey(state: StateView): string {
+  return state.methods
+    .map((m) => m.id)
+    .sort()
+    .join(',');
+}
+
+/**
+ * Whether the open Export backup screen must be drawn again after a re-read of the state.
+ * It is drawn again only when the unlock methods changed, so a tick in the
+ * "I have my recovery code" box stays when nothing changed. `drawnWith` is null
+ * when another screen shows, and `next` is undefined when a newer re-read replaced this one.
+ */
+export function exportRedrawNeeded(drawnWith: string | null, next: StateView | undefined): next is StateView {
+  return next !== undefined && drawnWith !== null && methodsKey(next) !== drawnWith;
+}
+
+/**
+ * Keeps only the result of the most recently started call of `fn`: when a second call
+ * starts before an earlier one's result arrives, the earlier result resolves to
+ * `undefined` instead, whichever call finishes first. Guards a re-read triggered by a
+ * storage change against two changes in close succession resolving out of order, which
+ * would otherwise let the older read overwrite state the newer read already set.
+ */
+export function latestOnly<T>(): (fn: () => Promise<T>) => Promise<T | undefined> {
+  let latest = 0;
+  return async (fn) => {
+    const mine = ++latest;
+    const result = await fn();
+    return mine === latest ? result : undefined;
+  };
+}
+
 /**
  * Runs a Windows Hello or security key dialog with the ceremony port open.
  * If this page closes while the dialog runs (a popup loses focus), the
