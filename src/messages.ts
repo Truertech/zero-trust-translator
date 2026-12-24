@@ -237,9 +237,10 @@ export interface SendBatch {
  * before anything is encrypted. `changed` means the list changed (an
  * edit, an import, a delete) while the Allow window was open, so the
  * count the admin saw no longer matches what would be sent — refused
- * rather than sent short of, or different from, what was shown.
+ * rather than sent short of, or different from, what was shown. A send
+ * that a newer send replaced (#4464) gets `denied`.
  */
-export type EncryptForSendResult = { batch: SendBatch } | { refused: 'denied' | 'locked' | 'unknown-origin' | 'busy' | 'changed' };
+export type EncryptForSendResult = { batch: SendBatch } | { refused: 'denied' | 'locked' | 'unknown-origin' | 'changed' };
 
 /** What the Allow window shows, read by `zt:getAllowRequest`. */
 export interface AllowRequestView {
@@ -284,6 +285,8 @@ export interface WindowFile {
 /**
  * Why the Translator gave the page nothing for a finance request. `no-key`
  * means this computer does not hold the branch file key the page named.
+ * `busy` means the export window is writing files. A request that a newer
+ * request replaced, or took the open window from (#4464), gets `denied`.
  */
 export type FinanceRefusal = 'denied' | 'locked' | 'busy' | 'no-key';
 

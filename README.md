@@ -92,7 +92,9 @@ never calls a server itself.
   nothing in clear reaches the page. Deny, closing the window with no
   decision, a locked list, and an origin with no pinned key all refuse
   before anything is encrypted. A second `zt:encryptForSend` while an Allow
-  window is open gets `{ refused: 'busy' }`, and the open window stays.
+  window is open replaces that window: the first send gets
+  `{ refused: 'denied' }`, and only the second send can be allowed. A send
+  refused as `locked` leaves the open window as it is.
 - A code the page sends that the admin's list does not hold, and a code
   with no valid UK mobile, are left out of the batch and out of the count;
   the admin sees the actual matched count, not the page's count.

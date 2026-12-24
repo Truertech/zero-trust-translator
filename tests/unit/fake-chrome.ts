@@ -103,6 +103,12 @@ export class FakeChrome {
   /** Set true to make `action.openPopup` throw, as Chrome does with no focused window. */
   popupFails = false;
   readonly windowsRemoved: number[] = [];
+  /** Every `windows.update` call (a window brought to the front). */
+  readonly windowsUpdated: { windowId: number; updateInfo: object }[] = [];
+  /** Set to make `windows.create` wait until the test calls the function it holds. */
+  holdCreate = false;
+  /** The `windows.create` calls the test holds, in order: each one gives its window id when called. */
+  readonly heldCreates: (() => void)[] = [];
   windowRemovedListeners: ((windowId: number) => void)[] = [];
   private nextWindowId = 1;
   /** What `runtime.requestUpdateCheck` answers; an Error makes it reject. */
@@ -182,10 +188,16 @@ export class FakeChrome {
     windows: {
       create: async (createData: { url: string; type: 'popup'; width: number; height: number }) => {
         this.windowsCreated.push(createData);
-        return { id: this.nextWindowId++ };
+        const id = this.nextWindowId++;
+        if (this.holdCreate) await new Promise<void>((resolve) => this.heldCreates.push(resolve));
+        return { id };
       },
       remove: async (windowId: number) => {
         this.windowsRemoved.push(windowId);
+      },
+      update: async (windowId: number, updateInfo: object) => {
+        this.windowsUpdated.push({ windowId, updateInfo });
+        return {};
       },
       onRemoved: { addListener: (fn) => void this.windowRemovedListeners.push(fn) },
     },

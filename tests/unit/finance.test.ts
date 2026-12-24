@@ -140,10 +140,9 @@ describe('the donor window (board Z4)', () => {
     expect(w.chrome.windowsRemoved).toEqual([]);
   });
 
-  it('Cancel, or closing the window, gives the page denied; a second request while one is open is busy', async () => {
+  it('Cancel, or closing the window, gives the page denied', async () => {
     const first = w.page({ type: 'zt:enterDonor' });
     const { requestId } = await openedWindow(w, 1);
-    expect(await w.page({ type: 'zt:enterDonor' })).toEqual({ refused: 'busy' });
     ok(await w.ext({ type: 'zt:resolveDonor', requestId, decision: 'cancel' }));
     expect(await first).toEqual({ refused: 'denied' });
     const second = w.page({ type: 'zt:enterDonor' });
@@ -229,11 +228,9 @@ describe('the Select donor window (zt:pickDonor)', () => {
     expect(w.chrome.windowsRemoved).not.toContain(windowId);
   }, SLOW);
 
-  it('Cancel, or closing the window, gives the page denied; a second request while one is open is busy', async () => {
+  it('Cancel, or closing the window, gives the page denied', async () => {
     const first = w.page({ type: 'zt:pickDonor' });
     const { requestId } = await openedWindow(w, 1);
-    expect(await w.page({ type: 'zt:pickDonor' })).toEqual({ refused: 'busy' });
-    expect(await w.page({ type: 'zt:enterDonor' })).toEqual({ refused: 'busy' });
     ok(await w.ext({ type: 'zt:resolvePickDonor', requestId, decision: 'cancel' }));
     expect(await first).toEqual({ refused: 'denied' });
     const second = w.page({ type: 'zt:pickDonor' });
@@ -255,6 +252,118 @@ describe('the Select donor window (zt:pickDonor)', () => {
     expect(await w.ext({ type: 'zt:resolveDonor', requestId, decision: 'cancel' })).toMatchObject({ ok: false, error: 'not-found' });
     expect(await w.ext({ type: 'zt:resolvePickDonor', requestId: 'nope', decision: 'cancel' })).toMatchObject({ ok: false, error: 'not-found' });
   }, SLOW);
+});
+
+describe('one donor or encrypt window at a time (#4464)', () => {
+  let w: World;
+  beforeEach(async () => {
+    w = world();
+    await setUp(w);
+  }, SLOW);
+
+  const RECEIPTS = { type: 'zt:encryptFinanceFiles', operation: 'Attach receipts to claim', branchKey: null, branchName: 'Canterbury', maxBytes: 1000 };
+  const FRONT = { focused: true, state: 'normal' };
+
+  it('the same step brings the open window to the front, and the window answers the newer request', async () => {
+    const first = w.page({ type: 'zt:enterDonor' });
+    const { requestId, windowId } = await openedWindow(w, 1);
+    const second = w.page({ type: 'zt:enterDonor' });
+    expect(await first).toEqual({ refused: 'denied' });
+    expect(w.chrome.windowsUpdated).toEqual([{ windowId, updateInfo: FRONT }]);
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+    ok(await w.ext({ type: 'zt:resolveDonor', requestId, decision: 'save', name: 'Jane Example' }));
+    expect(await second).toEqual({ code: expect.stringMatching(/^D-[0-9A-Z]{5}$/) });
+    expect(w.chrome.windowsRemoved).toEqual([windowId]);
+  });
+
+  it('the same encrypt step keeps the open window, so the files the admin chose stay', async () => {
+    const first = w.page(RECEIPTS);
+    const { requestId, windowId } = await openedWindow(w, 1);
+    const second = w.page(RECEIPTS);
+    expect(await first).toEqual({ refused: 'denied' });
+    expect(w.chrome.windowsUpdated).toEqual([{ windowId, updateInfo: FRONT }]);
+    ok(await w.ext({ type: 'zt:resolveFinanceEncrypt', requestId, decision: 'encrypt', files: [file('receipt.pdf', 'r')] }));
+    expect(await second).toMatchObject({ files: [expect.objectContaining({ fileName: expect.stringMatching(/^F-/i) })] });
+  });
+
+  it.each([
+    ['another request type', { type: 'zt:pickDonor' }, { type: 'zt:enterDonor' }],
+    ['another action line', { type: 'zt:enterDonor' }, { type: 'zt:enterDonor', operation: 'Record a gift' }],
+    ['another page origin', { type: 'zt:enterDonor' }, { type: 'zt:enterDonor', origin: 'https://other.example.org' }],
+    ['another branch name', RECEIPTS, { ...RECEIPTS, branchName: 'Dover' }],
+    ['another size limit', RECEIPTS, { ...RECEIPTS, maxBytes: 2000 }],
+    ['another encrypt action', RECEIPTS, { ...RECEIPTS, operation: 'Attach receipt to donation' }],
+    ['a branch key where there was none', RECEIPTS, { ...RECEIPTS, branchKey: { keyId: 'k1', fingerprint: 'aa' } }],
+  ])('%s closes the open window, denies the older request and opens a new window', async (_name, older, newer) => {
+    const first = w.page(older);
+    const opened = await openedWindow(w, 1);
+    const second = w.page(newer);
+    expect(await first).toEqual({ refused: 'denied' });
+    const next = await openedWindow(w, 2);
+    expect(w.chrome.windowsRemoved).toEqual([opened.windowId]);
+    expect(w.chrome.windowsUpdated).toEqual([]);
+    expect(await w.ext({ type: 'zt:getFinanceRequest', requestId: opened.requestId })).toMatchObject({ ok: false, error: 'not-found' });
+    w.bg.onWindowRemoved(next.windowId);
+    expect(await second).toEqual({ refused: 'denied' });
+  });
+
+  it('a branch key with another fingerprint is another step', async () => {
+    const { files, newKey } = await encrypt(w, [file('a.txt', 'a')]);
+    expect(files).toHaveLength(1);
+    void w.page({ ...RECEIPTS, branchKey: newKey });
+    const opened = await openedWindow(w, 2);
+    void w.page({ ...RECEIPTS, branchKey: { ...newKey, fingerprint: 'other' } });
+    await openedWindow(w, 3);
+    expect(w.chrome.windowsRemoved).toContain(opened.windowId);
+  });
+
+  it('a locked list refuses the newer request and leaves the open window as it is', async () => {
+    const first = w.page({ type: 'zt:enterDonor' });
+    const opened = await openedWindow(w, 1);
+    ok(await w.ext({ type: 'lock' }));
+    expect(await w.page({ type: 'zt:pickDonor' })).toEqual({ refused: 'locked' });
+    expect(w.chrome.windowsRemoved).toEqual([]);
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+    w.bg.onWindowRemoved(opened.windowId);
+    expect(await first).toEqual({ refused: 'denied' });
+  });
+
+  it('two requests that arrive together leave one window, which answers the second', async () => {
+    const first = w.page({ type: 'zt:enterDonor' });
+    const second = w.page({ type: 'zt:enterDonor' });
+    expect(await first).toEqual({ refused: 'denied' });
+    const { requestId } = await openedWindow(w, 1);
+    // The window id was not known yet, so there was no window to bring to the front.
+    expect(w.chrome.windowsUpdated).toEqual([]);
+    ok(await w.ext({ type: 'zt:resolveDonor', requestId, decision: 'cancel' }));
+    expect(await second).toEqual({ refused: 'denied' });
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+  });
+
+  it('a window replaced before its id arrives closes as soon as the id arrives', async () => {
+    w.chrome.holdCreate = true;
+    const first = w.page({ type: 'zt:enterDonor' });
+    await vi.waitFor(() => expect(w.chrome.heldCreates).toHaveLength(1));
+    void w.page({ type: 'zt:pickDonor' });
+    expect(await first).toEqual({ refused: 'denied' });
+    await vi.waitFor(() => expect(w.chrome.heldCreates).toHaveLength(2));
+    expect(w.chrome.windowsRemoved).toEqual([]);
+    w.chrome.heldCreates[0]!();
+    await vi.waitFor(() => expect(w.chrome.windowsRemoved).toEqual([1]));
+    w.chrome.heldCreates[1]!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(w.chrome.windowsRemoved).toEqual([1]);
+  });
+
+  it('a saved-file window does not take the slot, and a donor window does not close it', async () => {
+    const { files } = await encrypt(w, [file('a.txt', 'a')]);
+    void w.page({ type: 'zt:openFinanceFile', ...files[0] });
+    const saved = await openedWindow(w, 2);
+    expect(saved.page).toBe('saved.html');
+    void w.page({ type: 'zt:enterDonor' });
+    await openedWindow(w, 3);
+    expect(w.chrome.windowsRemoved).not.toContain(saved.windowId);
+  });
 });
 
 describe('the encrypt window (boards F2, F6) and open and save (board F4)', () => {
@@ -480,10 +589,73 @@ describe('the folder export (boards F8, F9)', () => {
     expect(await w.page({ type: 'zt:financeBulkExportCsv', fileName: 'd.csv', csv: 'a\n' })).toEqual({ refused: 'denied' });
   });
 
-  it('a page that starts no export cannot send files, and a second export while one is open is busy', async () => {
+  it('a page that starts no export cannot send files, and a second export while files are written is busy and brings the window to the front', async () => {
     expect(await w.page({ type: 'zt:financeBulkExportCsv', fileName: 'd.csv', csv: 'a\n' })).toEqual({ refused: 'denied' });
-    await startExport();
+    const { windowId } = await startExport();
     expect(await w.page({ type: 'zt:startFinanceBulkExport', label: 'x', fileCount: 0, fileBytes: 0, csvCount: 0 })).toEqual({ refused: 'busy' });
+    expect(w.chrome.windowsUpdated).toEqual([{ windowId, updateInfo: { focused: true, state: 'normal' } }]);
+    expect(w.chrome.windowsRemoved).toEqual([]);
+    expect(await w.page({ type: 'zt:financeBulkExportCsv', fileName: 'd.csv', csv: 'a\n' })).toEqual({ saved: true });
+  });
+
+  describe('before the admin presses Start (#4464)', () => {
+    const EXPORT = { type: 'zt:startFinanceBulkExport', label: 'Finance records 2026-12-01 to 2026-12-31', fileCount: 1, fileBytes: 100, csvCount: 2 };
+
+    it('the same export brings the open window to the front, and Start answers the newer request', async () => {
+      const first = w.page(EXPORT);
+      const { requestId, windowId } = await openedWindow(w, 1);
+      const second = w.page(EXPORT);
+      expect(await first).toEqual({ refused: 'denied' });
+      expect(w.chrome.windowsUpdated).toEqual([{ windowId, updateInfo: { focused: true, state: 'normal' } }]);
+      expect(w.chrome.windowsCreated).toHaveLength(1);
+      expect(w.bg.onCeremonyPort(exportPort(requestId) as never)).toBeUndefined();
+      ok(await w.ext({ type: 'zt:exportReady', requestId, fill: true }));
+      expect(await second).toEqual({ ready: true });
+    });
+
+    it.each([
+      ['label', { label: 'Finance records 2026-11-01 to 2026-12-31' }],
+      ['file count', { fileCount: 2 }],
+      ['file size', { fileBytes: 200 }],
+      ['CSV count', { csvCount: 1 }],
+      ['page origin', { origin: 'https://other.example.org' }],
+    ])('another %s closes the open window, denies the older request and opens the new export', async (_name, change) => {
+      const first = w.page(EXPORT);
+      const opened = await openedWindow(w, 1);
+      const second = w.page({ ...EXPORT, ...change });
+      expect(await first).toEqual({ refused: 'denied' });
+      const next = await openedWindow(w, 2);
+      expect(w.chrome.windowsRemoved).toEqual([opened.windowId]);
+      expect(await view(w, next.requestId)).toMatchObject(change);
+      expect(await w.ext({ type: 'zt:getFinanceRequest', requestId: opened.requestId })).toMatchObject({ ok: false, error: 'not-found' });
+      w.bg.onWindowRemoved(opened.windowId);
+      w.bg.onWindowRemoved(next.windowId);
+      expect(await second).toEqual({ refused: 'denied' });
+    });
+
+    it('a locked list refuses the newer export and leaves the open window as it is', async () => {
+      const first = w.page(EXPORT);
+      const opened = await openedWindow(w, 1);
+      ok(await w.ext({ type: 'lock' }));
+      expect(await w.page({ ...EXPORT, csvCount: 1 })).toEqual({ refused: 'locked' });
+      expect(w.chrome.windowsRemoved).toEqual([]);
+      w.bg.onWindowRemoved(opened.windowId);
+      expect(await first).toEqual({ refused: 'denied' });
+    });
+
+    it('an export window replaced before its id arrives closes as soon as the id arrives', async () => {
+      w.chrome.holdCreate = true;
+      const first = w.page(EXPORT);
+      await vi.waitFor(() => expect(w.chrome.heldCreates).toHaveLength(1));
+      void w.page({ ...EXPORT, csvCount: 1 });
+      expect(await first).toEqual({ refused: 'denied' });
+      await vi.waitFor(() => expect(w.chrome.heldCreates).toHaveLength(2));
+      w.chrome.heldCreates[0]!();
+      await vi.waitFor(() => expect(w.chrome.windowsRemoved).toEqual([1]));
+      w.chrome.heldCreates[1]!();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(w.chrome.windowsRemoved).toEqual([1]);
+    });
   });
 
   it('a window closed before the admin chose the folder gives the page denied', async () => {
