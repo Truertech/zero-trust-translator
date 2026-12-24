@@ -19,6 +19,7 @@ import {
   call,
   ceremonyError,
   checkIsRecent,
+  exportRedrawNeeded,
   formatDate,
   getState,
   h,
@@ -1152,7 +1153,7 @@ chrome.storage.local.onChanged.addListener(() => {
     return;
   }
   void exportRefresh(getState).then((next) => {
-    if (next === undefined || exportDrawnWith === null || methodsKey(next) === exportDrawnWith) {
+    if (!exportRedrawNeeded(exportDrawnWith, next)) {
       return;
     }
     state = next;

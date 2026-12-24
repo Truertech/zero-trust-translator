@@ -154,6 +154,16 @@ export function methodsKey(state: StateView): string {
 }
 
 /**
+ * Whether the open Export backup screen must be drawn again after a re-read of the state.
+ * It is drawn again only when the unlock methods changed, so a tick in the
+ * "I have my recovery code" box stays when nothing changed. `drawnWith` is null
+ * when another screen shows, and `next` is undefined when a newer re-read replaced this one.
+ */
+export function exportRedrawNeeded(drawnWith: string | null, next: StateView | undefined): next is StateView {
+  return next !== undefined && drawnWith !== null && methodsKey(next) !== drawnWith;
+}
+
+/**
  * Keeps only the result of the most recently started call of `fn`: when a second call
  * starts before an earlier one's result arrives, the earlier result resolves to
  * `undefined` instead, whichever call finishes first. Guards a re-read triggered by a

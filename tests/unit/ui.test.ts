@@ -12,6 +12,7 @@ import {
   call,
   ceremonyError,
   checkIsRecent,
+  exportRedrawNeeded,
   formatDay,
   hasPassword,
   latestOnly,
@@ -157,6 +158,26 @@ describe('methodsKey', () => {
 
   it('changes when a method is added', () => {
     expect(methodsKey(state({ methods: [HELLO, RECOVERY, PASSWORD] }))).not.toBe(methodsKey(state({ methods: [HELLO, RECOVERY] })));
+  });
+});
+
+describe('exportRedrawNeeded', () => {
+  const drawn = methodsKey(state({ methods: [HELLO, RECOVERY] }));
+
+  it('is false when the methods are the same, so the tick stays', () => {
+    expect(exportRedrawNeeded(drawn, state({ methods: [RECOVERY, HELLO] }))).toBe(false);
+  });
+
+  it('is true when a method was added', () => {
+    expect(exportRedrawNeeded(drawn, state({ methods: [HELLO, RECOVERY, PASSWORD] }))).toBe(true);
+  });
+
+  it('is false when another screen shows', () => {
+    expect(exportRedrawNeeded(null, state({ methods: [HELLO, RECOVERY, PASSWORD] }))).toBe(false);
+  });
+
+  it('is false when a newer re-read replaced this one', () => {
+    expect(exportRedrawNeeded(drawn, undefined)).toBe(false);
   });
 });
 
