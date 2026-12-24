@@ -15,6 +15,7 @@ import { DETAIL_FIELDS, nbIdOf, type DetailField, type PersonKind, type PersonRe
 import {
   RequestFailed,
   autoLockLabel,
+  backupTexts,
   call,
   ceremonyError,
   checkIsRecent,
@@ -22,6 +23,7 @@ import {
   getState,
   h,
   hasPassword,
+  methodsKey,
   minutesAgo,
   pageLink,
   newPasskey,
@@ -47,6 +49,7 @@ const FIELD_LABELS: Record<DetailField, string> = { name: 'Name', phone: 'Phone'
 const NO_NAME = 'No name yet';
 
 function show(screen: HTMLElement): void {
+  exportDrawnWith = null;
   root.replaceChildren(screen);
   screen.querySelector<HTMLElement>('[autofocus]')?.focus();
 }
@@ -1127,10 +1130,56 @@ function showReauth(next: () => void): void {
   );
 }
 
+/** The unlock methods the open Export backup screen was drawn with, or null when another screen shows. */
+let exportDrawnWith: string | null = null;
+
+/**
+ * A password added on the Security page while Export backup is open (in a
+ * tab at `#export`) changes what opens the file. The vault is in
+ * `chrome.storage.local`, so a change there re-reads the state, and the
+ * screen is drawn again only when the unlock methods changed: the tick
+ * stays when nothing changed.
+ */
+chrome.storage.local.onChanged.addListener(() => {
+  if (exportDrawnWith === null) {
+    return;
+  }
+  void getState().then((next) => {
+    if (exportDrawnWith === null || methodsKey(next) === exportDrawnWith) {
+      return;
+    }
+    state = next;
+    if (next.phase === 'unlocked') {
+      showExport();
+    } else {
+      route();
+    }
+  });
+});
+
+function addPassword(event: Event): void {
+  event.preventDefault();
+  void chrome.tabs.create({ url: chrome.runtime.getURL('options.html#password') });
+}
+
 function showExport(): void {
   const today = new Date(state.now).toISOString().slice(0, 10);
+  const texts = backupTexts(state);
   const error = h('p', { class: 'err', role: 'alert', style: 'margin:0' });
-  const save = h('button', { class: 'btn pri', type: 'button', testid: 'zt-export-save' }, svg('download'), 'Save file');
+  const save = h('button', { class: 'btn pri', type: 'button', testid: 'zt-export-save', disabled: texts.recoveryOnly }, svg('download'), 'Save file');
+  // Not stored: the box is unticked each time the screen is drawn.
+  const haveCode = h('input', { type: 'checkbox', testid: 'zt-export-have-code' });
+  haveCode.addEventListener('change', () => (save.disabled = !haveCode.checked));
+  const recoveryOnly =
+    texts.recoveryOnly &&
+    h(
+      'div',
+      { class: 'amber alert export-warn', role: 'alert', testid: 'zt-export-recovery-only' },
+      h('strong', {}, 'Only your recovery code opens this backup'),
+      h('span', {}, 'Windows Hello works on this PC only. If you lose the code, nobody can open the file.'),
+      h('a', { class: 'amber-link', href: '#', testid: 'zt-export-add-password', onclick: addPassword }, 'Add a password'),
+      h('label', { class: 'have-code' }, haveCode, 'I have my recovery code'),
+    );
   save.addEventListener('click', () => {
     void (async () => {
       save.disabled = true;
@@ -1145,7 +1194,7 @@ function showExport(): void {
           return;
         }
         error.textContent = messageOf(e);
-        save.disabled = false;
+        save.disabled = texts.recoveryOnly && !haveCode.checked;
       }
     })();
   });
@@ -1167,20 +1216,22 @@ function showExport(): void {
           'div',
           { class: 'opt' },
           svg('fileLock', 20, 2, '#0F766E'),
-          h('div', {}, h('b', {}, 'Encrypted backup'), h('span', {}, 'Opens with your password, recovery code or security key, on any PC')),
+          h('div', {}, h('b', {}, 'Encrypted backup'), h('span', { testid: 'zt-export-opens-with' }, texts.opensWith)),
         ),
+        recoveryOnly,
         h(
           'div',
           { style: 'display:flex;flex-direction:column;gap:6px' },
           h('span', { style: 'font-size:12px;font-weight:600;color:#30353C' }, 'File name'),
           h('div', { class: 'fname mono' }, `zero-trust-translator-${today}.ztbackup`),
         ),
-        h('div', { class: 'note ok' }, svg('lock', 18), h('span', {}, 'Encrypted on this computer before it is saved. Windows Hello cannot open it on another PC.')),
+        h('div', { class: 'note ok', testid: 'zt-export-note' }, svg('lock', 18), h('span', {}, texts.note)),
         error,
       ),
       h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', testid: 'zt-export-cancel', onclick: () => void showMain() }, 'Cancel'), save),
     ),
   );
+  exportDrawnWith = methodsKey(state);
 }
 
 // ---------------------------------------------------------------- branch finance (#4407)

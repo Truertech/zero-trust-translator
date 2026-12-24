@@ -118,6 +118,41 @@ export function hasPassword(state: StateView): boolean {
   return state.methods.some((m) => m.type === 'password');
 }
 
+/** The texts of the Export backup screen for the unlock methods that are set up. */
+export interface BackupTexts {
+  /** The line under "Encrypted backup". */
+  opensWith: string;
+  /** The green note. */
+  note: string;
+  /** True when only the recovery code opens the backup: no password and no security key. */
+  recoveryOnly: boolean;
+}
+
+/**
+ * A backup holds a key for the password, each security key and the recovery
+ * code, never for Windows Hello (`makeBackup` in `vault.ts`), so these texts
+ * name only those.
+ */
+export function backupTexts(state: StateView): BackupTexts {
+  const password = hasPassword(state);
+  const key = passkeys(state, 'cross-platform').length > 0;
+  const hello = passkeys(state, 'platform').length > 0;
+  const opener = password && key ? 'password, security key or' : password ? 'password or' : key ? 'security key or' : null;
+  return {
+    opensWith: opener === null ? 'Opens with your recovery code only, on any PC' : `Opens with your ${opener} recovery code, on any PC`,
+    note: hello ? 'Encrypted on this computer before it is saved. Windows Hello cannot open it on another PC.' : 'Encrypted on this computer before it is saved.',
+    recoveryOnly: opener === null,
+  };
+}
+
+/** The unlock methods that are set up, as one string, to see whether they changed. */
+export function methodsKey(state: StateView): string {
+  return state.methods
+    .map((m) => m.id)
+    .sort()
+    .join(',');
+}
+
 /**
  * Runs a Windows Hello or security key dialog with the ceremony port open.
  * If this page closes while the dialog runs (a popup loses focus), the

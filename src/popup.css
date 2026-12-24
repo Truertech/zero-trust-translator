@@ -235,6 +235,11 @@ a:hover { color: #0B4F49; }
 .amber { padding: 10px 12px; border-radius: 10px; background: #FFF8E6; border: 1px solid #F0D48A; color: #5C3D00; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 .amber.alert { padding: 12px; gap: 4px; }
 .amber .amber-link { align-self: flex-start; font-weight: 700; color: #5C3D00; margin-top: 4px; }
+/* Export backup, only the recovery code opens it (#4463): a tick box under a rule. */
+.amber.export-warn { line-height: 1.4; }
+.amber.export-warn .amber-link { margin-top: 2px; }
+.amber .have-code { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid #F0D48A; font-weight: 600; cursor: pointer; }
+.amber .have-code input { width: 18px; height: 18px; margin: 0; accent-color: #0F766E; }
 .card { background: #fff; border: 1px solid #E6E4DE; border-radius: 10px; font-size: 13px; }
 .card .r { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border-bottom: 1px solid #EFEDE8; }
 .card .r:last-child { border-bottom: 0; }

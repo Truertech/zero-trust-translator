@@ -8,11 +8,13 @@ import { CEREMONY_PORT, type MethodView, type StateView } from '../../src/messag
 import {
   RequestFailed,
   autoLockLabel,
+  backupTexts,
   call,
   ceremonyError,
   checkIsRecent,
   formatDay,
   hasPassword,
+  methodsKey,
   minutesAgo,
   passkeySecret,
   passkeys,
@@ -119,6 +121,41 @@ describe('passkeys and hasPassword', () => {
   it('hasPassword is true only when a password method is set up', () => {
     expect(hasPassword(all)).toBe(true);
     expect(hasPassword(state({ methods: [HELLO, RECOVERY] }))).toBe(false);
+  });
+});
+
+describe('backupTexts', () => {
+  const ALL_OPENERS = 'Opens with your password, security key or recovery code, on any PC';
+  const PASSWORD_LINE = 'Opens with your password or recovery code, on any PC';
+  const KEY_LINE = 'Opens with your security key or recovery code, on any PC';
+  const RECOVERY_LINE = 'Opens with your recovery code only, on any PC';
+  const NOTE = 'Encrypted on this computer before it is saved.';
+  const HELLO_NOTE = 'Encrypted on this computer before it is saved. Windows Hello cannot open it on another PC.';
+
+  it.each([
+    ['Windows Hello only', [HELLO], RECOVERY_LINE, HELLO_NOTE, true],
+    ['password only', [PASSWORD], PASSWORD_LINE, NOTE, false],
+    ['security key only', [KEY], KEY_LINE, NOTE, false],
+    ['password and Windows Hello', [PASSWORD, HELLO], PASSWORD_LINE, HELLO_NOTE, false],
+    ['security key and Windows Hello', [KEY, HELLO], KEY_LINE, HELLO_NOTE, false],
+    ['password and security key', [PASSWORD, KEY], ALL_OPENERS, NOTE, false],
+    ['password, security key and Windows Hello', [PASSWORD, KEY, HELLO], ALL_OPENERS, HELLO_NOTE, false],
+  ] as const)('%s', (_name, methods, opensWith, note, recoveryOnly) => {
+    expect(backupTexts(state({ methods: [...methods, RECOVERY] }))).toEqual({ opensWith, note, recoveryOnly });
+  });
+
+  it('a security key with no credential id still counts as a security key', () => {
+    expect(backupTexts(state({ methods: [BARE_KEY, HELLO, RECOVERY] })).recoveryOnly).toBe(false);
+  });
+});
+
+describe('methodsKey', () => {
+  it('is the same for the same methods in any order', () => {
+    expect(methodsKey(state({ methods: [HELLO, RECOVERY] }))).toBe(methodsKey(state({ methods: [RECOVERY, HELLO] })));
+  });
+
+  it('changes when a method is added', () => {
+    expect(methodsKey(state({ methods: [HELLO, RECOVERY, PASSWORD] }))).not.toBe(methodsKey(state({ methods: [HELLO, RECOVERY] })));
   });
 });
 
