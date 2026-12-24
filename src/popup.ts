@@ -23,6 +23,7 @@ import {
   getState,
   h,
   hasPassword,
+  latestOnly,
   methodsKey,
   minutesAgo,
   pageLink,
@@ -1139,13 +1140,19 @@ let exportDrawnWith: string | null = null;
  * `chrome.storage.local`, so a change there re-reads the state, and the
  * screen is drawn again only when the unlock methods changed: the tick
  * stays when nothing changed.
+ *
+ * `latestOnly` drops the result of an older re-read that resolves after a
+ * newer one: with no guard, two storage changes in close succession can have
+ * their `getState()` replies arrive out of order, and the older reply would
+ * overwrite the screen the newer reply already drew with stale methods.
  */
+const exportRefresh = latestOnly<StateView>();
 chrome.storage.local.onChanged.addListener(() => {
   if (exportDrawnWith === null) {
     return;
   }
-  void getState().then((next) => {
-    if (exportDrawnWith === null || methodsKey(next) === exportDrawnWith) {
+  void exportRefresh(getState).then((next) => {
+    if (next === undefined || exportDrawnWith === null || methodsKey(next) === exportDrawnWith) {
       return;
     }
     state = next;

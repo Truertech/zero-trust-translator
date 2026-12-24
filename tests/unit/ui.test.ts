@@ -14,6 +14,7 @@ import {
   checkIsRecent,
   formatDay,
   hasPassword,
+  latestOnly,
   methodsKey,
   minutesAgo,
   passkeySecret,
@@ -156,6 +157,27 @@ describe('methodsKey', () => {
 
   it('changes when a method is added', () => {
     expect(methodsKey(state({ methods: [HELLO, RECOVERY, PASSWORD] }))).not.toBe(methodsKey(state({ methods: [HELLO, RECOVERY] })));
+  });
+});
+
+describe('latestOnly', () => {
+  it('drops the result of an earlier call that resolves after a later one', async () => {
+    const guard = latestOnly<string>();
+    let resolveFirst: (value: string) => void = () => {};
+    const first = guard(() => new Promise<string>((resolve) => (resolveFirst = resolve)));
+    let resolveSecond: (value: string) => void = () => {};
+    const second = guard(() => new Promise<string>((resolve) => (resolveSecond = resolve)));
+
+    resolveSecond('second reply');
+    resolveFirst('first reply');
+
+    await expect(second).resolves.toBe('second reply');
+    await expect(first).resolves.toBeUndefined();
+  });
+
+  it('keeps the result when only one call is in flight', async () => {
+    const guard = latestOnly<string>();
+    await expect(guard(() => Promise.resolve('only reply'))).resolves.toBe('only reply');
   });
 });
 

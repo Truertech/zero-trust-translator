@@ -154,6 +154,22 @@ export function methodsKey(state: StateView): string {
 }
 
 /**
+ * Keeps only the result of the most recently started call of `fn`: when a second call
+ * starts before an earlier one's result arrives, the earlier result resolves to
+ * `undefined` instead, whichever call finishes first. Guards a re-read triggered by a
+ * storage change against two changes in close succession resolving out of order, which
+ * would otherwise let the older read overwrite state the newer read already set.
+ */
+export function latestOnly<T>(): (fn: () => Promise<T>) => Promise<T | undefined> {
+  let latest = 0;
+  return async (fn) => {
+    const mine = ++latest;
+    const result = await fn();
+    return mine === latest ? result : undefined;
+  };
+}
+
+/**
  * Runs a Windows Hello or security key dialog with the ceremony port open.
  * If this page closes while the dialog runs (a popup loses focus), the
  * service worker opens the same request in `unlock.html`.
