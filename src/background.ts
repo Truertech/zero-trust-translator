@@ -31,6 +31,9 @@ import {
   type MethodView,
   type PasskeyMessage,
   type Request,
+  type ScreenHash,
+  type ScreenPage,
+  SCREEN_WINDOWS,
   type SecretMessage,
   type SendRow,
   type Settings,
@@ -78,6 +81,11 @@ export const SETUP_KEY = 'zt-setup-v1';
 export const LOCK_REASON_KEY = 'zt-lock-reason-v1';
 /** When the PC locked, if "Lock when this PC locks" is off. Cleared by a lock. */
 export const PC_LOCKED_AT_KEY = 'zt-pc-locked-at-v1';
+/** The screens a page may ask `openScreen` for. */
+const SCREEN_HASHES: Record<ScreenPage, readonly (ScreenHash | undefined)[]> = {
+  'popup.html': [undefined, '#export', '#import'],
+  'options.html': [undefined, '#password'],
+};
 
 export { CHECK_WINDOW_MS, PASSWORD_LOCKOUT_MS };
 export const MAX_PASSWORD_FAILURES = 5;
@@ -135,6 +143,11 @@ export interface ChromeApi {
     getManifest(): { version: string; content_scripts?: { matches?: string[]; js?: string[] }[] };
     onMessage: { addListener(fn: (message: unknown, sender: MessageSender, sendResponse: (r: unknown) => void) => boolean | void): void };
     onConnect: { addListener(fn: (port: Port) => void): void };
+    /**
+     * The open pages of this extension. It needs no permission, and it finds a
+     * Translator window after a lock cleared `storage.session` (#4478).
+     */
+    getContexts(filter: { contextTypes: 'TAB'[] }): Promise<{ tabId: number; windowId: number; documentUrl?: string }[]>;
     /** Asks the Chrome Web Store for a newer version. Chrome answers `throttled` when asked too often. */
     requestUpdateCheck(): Promise<{ status: string; version?: string }>;
     /** Restarts the extension. A downloaded update is installed by the restart. */
@@ -158,11 +171,14 @@ export interface ChromeApi {
   tabs: {
     query(query: object): Promise<{ id?: number }[]>;
     sendMessage(tabId: number, message: unknown): Promise<unknown>;
-    create(properties: { url: string }): Promise<unknown>;
+    /** Points a Translator window at another screen of the extension's own pages. */
+    update(tabId: number, properties: { url: string }): Promise<unknown>;
+    reload(tabId: number): Promise<void>;
   };
   /**
    * The toolbar popup. `openPopup` throws when Chrome has no focused browser
-   * window, and is missing before Chrome 127; the caller then opens a tab.
+   * window, and is missing before Chrome 127; the caller then opens a
+   * Translator window.
    */
   action?: {
     openPopup?(): Promise<void>;
@@ -171,6 +187,7 @@ export interface ChromeApi {
     create(createData: { url: string; type: 'popup'; width: number; height: number }): Promise<{ id?: number }>;
     remove(windowId: number): Promise<void>;
     update(windowId: number, updateInfo: { focused: true; state: 'normal' }): Promise<unknown>;
+    get(windowId: number): Promise<{ type?: string }>;
     onRemoved: { addListener(fn: (windowId: number) => void): void };
   };
 }
@@ -802,32 +819,66 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
     return { phase: 'unlocked', names };
   }
 
+  /** The Translator window of `page` that is open now, or null. A tab of a browser window does not count. */
+  async function openScreenWindow(page: ScreenPage | 'unlock.html'): Promise<{ tabId: number; windowId: number; url: string } | null> {
+    const base = api.runtime.getURL(page);
+    for (const context of await api.runtime.getContexts({ contextTypes: ['TAB'] })) {
+      const url = context.documentUrl ?? '';
+      if (url !== base && !url.startsWith(`${base}?`) && !url.startsWith(`${base}#`)) continue;
+      const win = await api.windows.get(context.windowId).catch(() => null);
+      if (win?.type === 'popup') return { tabId: context.tabId, windowId: context.windowId, url };
+    }
+    return null;
+  }
+
   /**
-   * The list lock applies to a page-triggered request the same as to the
-   * popup: a locked (or not yet set up) list refuses rather than opening
-   * anything sensitive. There is no popup open to show the lock screen in,
-   * so this opens the extension's own page in a tab, where it renders that
-   * screen the same way.
+   * Opens a Translator screen in a Translator window, never in a browser tab
+   * (RestoreMemberEngagement #4478). Each page has one window. When the page
+   * is open already, its window shows `path` and comes to the front, also
+   * when the admin minimised it. A screen that is on show already keeps what
+   * the admin typed. A hash asks for one screen of the page, and `restart`
+   * asks for a new request: the page then loads again.
    */
+  async function openScreen(page: ScreenPage | 'unlock.html', path: string, restart = false): Promise<void> {
+    const url = api.runtime.getURL(page + path);
+    const open = await openScreenWindow(page);
+    if (!open) {
+      await api.windows.create({ url, type: 'popup', ...SCREEN_WINDOWS[page] });
+      return;
+    }
+    if (open.url !== url) {
+      await api.tabs.update(open.tabId, { url });
+    }
+    // Chrome does not load a page again for a change of hash alone, and the
+    // page reads its hash once, when it loads, then removes it.
+    if (open.url.split('#')[0] === url.split('#')[0] && (restart || url.includes('#'))) {
+      await api.tabs.reload(open.tabId);
+    }
+    await api.windows.update(open.windowId, { focused: true, state: 'normal' });
+  }
+
   /**
    * Shows the admin the unlock screen. It runs only when the admin asks:
    * `zt:openUnlock`, sent when the admin clicks Unlock on the platform page
    * or on the locked badge. A locked `zt:listCodes` or `zt:encryptForSend`
    * opens nothing by itself: a window that opens with no click is jarring.
-   * The toolbar popup opens over the page the admin is on. When Chrome
-   * cannot open the popup (no focused browser window, or a Chrome older than
-   * 127), the popup page opens in a new tab instead.
+   * An open Translator window of the popup page comes to the front. Else the
+   * toolbar popup opens over the page the admin is on. When Chrome cannot
+   * open the toolbar popup (no focused browser window, or a Chrome older
+   * than 127), the popup page opens in a Translator window.
    */
   async function openUnlockEntry(): Promise<void> {
-    try {
-      if (api.action?.openPopup) {
-        await api.action.openPopup();
-        return;
+    if (!(await openScreenWindow('popup.html'))) {
+      try {
+        if (api.action?.openPopup) {
+          await api.action.openPopup();
+          return;
+        }
+      } catch {
+        // Falls through to the Translator window.
       }
-    } catch {
-      // Falls through to the tab.
     }
-    await api.tabs.create({ url: api.runtime.getURL('popup.html') });
+    await openScreen('popup.html', '');
   }
 
   /**
@@ -1149,6 +1200,17 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
         return failure(error);
       }
     }
+    if (request.type === 'openScreen') {
+      if (!Object.hasOwn(SCREEN_HASHES, request.page) || !SCREEN_HASHES[request.page].includes(request.hash)) {
+        return failure(new RequestError('invalid'));
+      }
+      try {
+        await openScreen(request.page, request.hash ?? '');
+        return { ok: true };
+      } catch (error) {
+        return failure(error);
+      }
+    }
     // Only the Allow window itself sends these.
     if (request.type === 'zt:getAllowRequest') {
       try {
@@ -1197,8 +1259,9 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
    * A popup closes when Windows Hello or a security key dialog takes focus,
    * and the WebAuthn request dies with it. The popup holds this port open
    * while the dialog runs; if the port closes before the popup says the
-   * request ended, the same request opens in `unlock.html` in a tab, which
-   * keeps focus through the dialog.
+   * request ended, the same request opens in `unlock.html` in a Translator
+   * window, which keeps focus through the dialog. An open window of
+   * `unlock.html` loads again, so the dialog starts again.
    */
   function onCeremonyPort(port: Port): void {
     if (finance.onPort(port)) {
@@ -1218,7 +1281,7 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
     });
     port.onDisconnect.addListener(() => {
       if (pending) {
-        void api.tabs.create({ url: api.runtime.getURL(`unlock.html?op=${pending.op}&kind=${pending.kind}`) });
+        void openScreen('unlock.html', `?op=${pending.op}&kind=${pending.kind}`, true).catch(() => undefined);
       }
     });
   }

@@ -5,7 +5,7 @@
  * delete need a check in the last 5 minutes; the service worker refuses
  * them without one, and this page asks for the check first.
  */
-import { AUTO_LOCK_CHOICES, type MethodView, type SecretMessage, type StateView } from './messages';
+import { AUTO_LOCK_CHOICES, SCREEN_WINDOWS, type MethodView, type SecretMessage, type StateView } from './messages';
 import { passwordForm } from './password-form';
 import {
   RequestFailed,
@@ -13,6 +13,7 @@ import {
   call,
   ceremonyError,
   checkIsRecent,
+  fitTranslatorWindow,
   formatDate,
   formatDay,
   getState,
@@ -506,4 +507,5 @@ async function start(): Promise<void> {
   });
 }
 
+void fitTranslatorWindow(SCREEN_WINDOWS['options.html'].width, SCREEN_WINDOWS['options.html'].height);
 void start();

@@ -23,6 +23,13 @@ else.
   which Chrome keeps in memory and clears when Chrome closes. The list locks
   when Chrome closes, after the chosen minutes with no activity, when the PC
   locks (a switch on the Security page), and when the admin clicks Lock.
+- Every screen of the extension opens in a small Translator window, never
+  in a browser tab: the popup page (Unlock, Export backup, Import), the
+  Security page and the unlock window. Each page has one window. A second
+  click points that window at the new screen and brings it to the front.
+  The service worker finds the window with `chrome.runtime.getContexts`,
+  which needs no permission. The toolbar popup still opens over the page
+  when Chrome allows it.
 - The content script never gets the data key. It asks the service worker for
   the names of the markers on the page and gets nothing while the list is
   locked.
@@ -211,7 +218,7 @@ CI run of the newer commit makes it instead.
 ## How the release build is deterministic
 
 `scripts/build.mjs` bundles the service worker, the content script, the
-popup, the Security page and the unlock tab with esbuild, copies the pages
+popup, the Security page and the unlock window with esbuild, copies the pages
 and their CSS, writes `manifest.json` (unchanged for a release build), and packs
 them with `scripts/zip.mjs` — a zip writer written in this repository that
 stores every file uncompressed, so there is no compression codec whose
@@ -270,7 +277,7 @@ release workflow never calls it.
 | `src/content.ts` | Finds markers, draws names and the badge, in closed shadow roots. |
 | `src/popup.ts`, `src/popup.html`, `src/popup.css` | Setup, lock and unlock, the list, import, export. |
 | `src/options.ts`, `src/options.html`, `src/options.css` | The Security page: unlock methods, locking, recovery, delete. |
-| `src/unlock.ts`, `src/unlock.html` | The tab that finishes a Windows Hello or key dialog when the popup closes. |
+| `src/unlock.ts`, `src/unlock.html` | The window that finishes a Windows Hello or key dialog when the popup closes. |
 | `src/background-finance.ts`, `src/finance-crypto.ts` | Branch finance: the donor, encrypt, open and export requests, the branch file key, the encrypted file and the key file. |
 | `src/donor.ts`, `src/encrypt.ts`, `src/saved.ts`, `src/export.ts` | The donor, encrypt, saved-file and folder export windows. |
 | `src/finance-ui.ts`, `src/fill-names.ts` | The finance parts of the popup and the windows, and "Fill in names". |

@@ -133,7 +133,24 @@ export type Request =
   | { type: 'exportKeyFile'; keyId: string }
   | { type: 'openLocalFinanceFile'; text: string }
   | { type: 'previewFillCsv'; text: string }
-  | { type: 'fillCsv'; text: string; fields: FillField[] };
+  | { type: 'fillCsv'; text: string; fields: FillField[] }
+  // The popup and the finance windows: opens a Translator screen in its one window (#4478).
+  | { type: 'openScreen'; page: ScreenPage; hash?: ScreenHash };
+
+/** A Translator page that opens in a Translator window when the admin clicks a button (#4478). */
+export type ScreenPage = 'popup.html' | 'options.html';
+/** The screen of the page: `#export` and `#import` of the popup page, `#password` of the options page. */
+export type ScreenHash = '#export' | '#import' | '#password';
+/**
+ * The size of each Translator window (#4478): the toolbar popup size, and a
+ * wider window for Security settings. The page fits the window to its own
+ * size when it loads (`fitTranslatorWindow` in ui.ts).
+ */
+export const SCREEN_WINDOWS = {
+  'popup.html': { width: 380, height: 600 },
+  'unlock.html': { width: 380, height: 600 },
+  'options.html': { width: 800, height: 700 },
+} as const;
 
 export type ErrorCode =
   | 'forbidden'

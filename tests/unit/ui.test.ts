@@ -1,7 +1,8 @@
 /**
  * The page helpers of `src/ui.ts` that hold no DOM: the date and count
  * texts, the 5-minute check, the method filters, the WebAuthn error text,
- * `call`, `withCeremony` and the passkey list given to the authenticator.
+ * `call`, `withCeremony`, the passkey list given to the authenticator, and
+ * the Translator window helpers.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CEREMONY_PORT, type MethodView, type StateView } from '../../src/messages';
@@ -13,11 +14,13 @@ import {
   ceremonyError,
   checkIsRecent,
   exportRedrawNeeded,
+  fitTranslatorWindow,
   formatDay,
   hasPassword,
   latestOnly,
   methodsKey,
   minutesAgo,
+  openScreen,
   passkeySecret,
   passkeys,
   peopleLabel,
@@ -266,5 +269,51 @@ describe('passkeySecret', () => {
       { credentialId: '', prfSalt: '' },
     ]);
     expect(secret).toEqual({ type: 'passkey', credentialId: 'key-id', prfOutput: 'out' });
+  });
+});
+
+describe('openScreen (#4478)', () => {
+  it('asks the service worker to open the screen in its Translator window', () => {
+    const sendMessage = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    openScreen('popup.html', '#export');
+    openScreen('options.html');
+    expect(sendMessage.mock.calls).toEqual([[{ type: 'openScreen', page: 'popup.html', hash: '#export' }], [{ type: 'openScreen', page: 'options.html', hash: undefined }]]);
+  });
+});
+
+describe('fitTranslatorWindow (#4478)', () => {
+  function stubWindow(win: { id?: number; type?: string; width?: number; height?: number }, inner: { innerWidth: number; innerHeight: number }) {
+    const update = vi.fn().mockResolvedValue({});
+    vi.stubGlobal('chrome', { windows: { getCurrent: vi.fn().mockResolvedValue(win), update } });
+    vi.stubGlobal('window', inner);
+    return update;
+  }
+
+  it('grows a Translator window by its frame, so the inside is the size the page is drawn for', async () => {
+    const update = stubWindow({ id: 4, type: 'popup', width: 380, height: 600 }, { innerWidth: 364, innerHeight: 561 });
+    await fitTranslatorWindow(380, 600);
+    expect(update).toHaveBeenCalledWith(4, { width: 396, height: 639 });
+  });
+
+  it('takes the asked size as the outer size when Chrome does not give one', async () => {
+    const update = stubWindow({ id: 4, type: 'popup' }, { innerWidth: 790, innerHeight: 660 });
+    await fitTranslatorWindow(800, 700);
+    expect(update).toHaveBeenCalledWith(4, { width: 810, height: 740 });
+  });
+
+  it.each([
+    ['the toolbar popup or a browser tab', { id: 4, type: 'normal', width: 1200, height: 900 }, { innerWidth: 380, innerHeight: 500 }],
+    ['a window that fits already', { id: 4, type: 'popup', width: 396, height: 639 }, { innerWidth: 380, innerHeight: 600 }],
+    ['a window with no id', { type: 'popup', width: 380, height: 600 }, { innerWidth: 364, innerHeight: 561 }],
+  ])('leaves %s as it is', async (_label, win, inner) => {
+    const update = stubWindow(win, inner);
+    await fitTranslatorWindow(380, 600);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the window size when Chrome refuses the change', async () => {
+    vi.stubGlobal('chrome', { windows: { getCurrent: vi.fn().mockRejectedValue(new Error('No current window.')) } });
+    await expect(fitTranslatorWindow(380, 600)).resolves.toBeUndefined();
   });
 });
