@@ -832,6 +832,14 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
   }
 
   /**
+   * Opens one Translator window per page: two requests for the same page in
+   * a row, before the first finds or creates the window, wait their turn
+   * instead of each finding no window open and each creating one
+   * (RestoreMemberEngagement #4478, the toolbar button pressed twice fast).
+   */
+  const screenOpening = new Map<string, Promise<void>>();
+
+  /**
    * Opens a Translator screen in a Translator window, never in a browser tab
    * (RestoreMemberEngagement #4478). Each page has one window. When the page
    * is open already, its window shows `path` and comes to the front, also
@@ -839,7 +847,14 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
    * the admin typed. A hash asks for one screen of the page, and `restart`
    * asks for a new request: the page then loads again.
    */
-  async function openScreen(page: ScreenPage | 'unlock.html', path: string, restart = false): Promise<void> {
+  function openScreen(page: ScreenPage | 'unlock.html', path: string, restart = false): Promise<void> {
+    const prior = screenOpening.get(page) ?? Promise.resolve();
+    const next = prior.then(() => openScreenNow(page, path, restart));
+    screenOpening.set(page, next.catch(() => undefined));
+    return next;
+  }
+
+  async function openScreenNow(page: ScreenPage | 'unlock.html', path: string, restart: boolean): Promise<void> {
     const url = api.runtime.getURL(page + path);
     const open = await openScreenWindow(page);
     if (!open) {

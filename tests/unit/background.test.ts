@@ -1196,6 +1196,15 @@ describe('openScreen: every Translator screen in its one Translator window (Rest
     expectError(await w.send({ type: 'openScreen', page: 'options.html' }, CONTENT_SENDER), 'forbidden');
     expect(w.chrome.windowsCreated).toEqual([]);
   });
+
+  it('opens one window when the gear is pressed twice fast, before the first request finds or creates it (#4478)', async () => {
+    const w = world();
+    const [a, b] = await Promise.all([w.send({ type: 'openScreen', page: 'options.html' }), w.send({ type: 'openScreen', page: 'options.html' })]);
+    expectOk(a);
+    expectOk(b);
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+    expect(w.chrome.windowsUpdated).toEqual([{ windowId: 1, updateInfo: FOCUS }]);
+  });
 });
 
 describe('the version and Update now (RestoreMemberEngagement #4445)', () => {
