@@ -751,3 +751,59 @@ test.describe('version and update (RestoreMemberEngagement #4445)', () => {
     await expect(page.getByTestId('marker-macc1')).toHaveText('Macc1');
   });
 });
+
+test.describe('Translator windows (RestoreMemberEngagement #4478)', () => {
+  /** The page of the Translator window that shows `file`: not the tab the test opened itself. */
+  async function windowPage(context: BrowserContext, extensionId: string, file: string, tab: Page): Promise<Page> {
+    let found: Page | undefined;
+    await expect
+      .poll(() => {
+        found = context.pages().find((p) => p !== tab && p.url().startsWith(`chrome-extension://${extensionId}/${file}`));
+        return found !== undefined;
+      })
+      .toBe(true);
+    return found!;
+  }
+
+  async function openScreen(tab: Page, page: string, hash?: string): Promise<void> {
+    await tab.evaluate(([p, h]) => chrome.runtime.sendMessage({ type: 'openScreen', page: p, hash: h ?? undefined }), [page, hash ?? null] as const);
+  }
+
+  async function windowCount(worker: Worker, file: string): Promise<number> {
+    return worker.evaluate(async (f) => {
+      const contexts = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.TAB] });
+      return contexts.filter((c) => c.documentUrl?.includes(`/${f}`) && c.windowId !== undefined).length;
+    }, file);
+  }
+
+  test('"Add a password" with the Security window open shows the password form in that window', async ({ context, extensionId, serviceWorker }) => {
+    const popup = await setUpWithPeople(context, extensionId);
+    await popup.getByTestId('zt-settings').click();
+    const options = await windowPage(context, extensionId, 'options.html', popup);
+    await expect(options.getByTestId('zt-options')).toBeVisible();
+    await expect(options.getByTestId('zt-password-panel')).toHaveCount(0);
+
+    await openScreen(popup, 'options.html', '#password');
+
+    const shown = await windowPage(context, extensionId, 'options.html', popup);
+    await expect(shown.getByTestId('zt-password-panel')).toBeVisible();
+    await expect(shown.getByTestId('zt-password-new')).toBeVisible();
+    expect(new URL(shown.url()).hash).toBe('');
+    expect(await windowCount(serviceWorker, 'options.html')).toBe(1);
+  });
+
+  test('"Import a backup" with the popup window open at Export backup shows the import screen in that window', async ({ context, extensionId, serviceWorker }) => {
+    const popup = await setUpWithPeople(context, extensionId);
+    await openScreen(popup, 'popup.html', '#export');
+    const exportWindow = await windowPage(context, extensionId, 'popup.html', popup);
+    await expect(exportWindow.getByTestId('zt-export-save')).toBeVisible();
+
+    await openScreen(popup, 'popup.html', '#import');
+
+    const shown = await windowPage(context, extensionId, 'popup.html', popup);
+    await expect(shown.getByTestId('zt-import-file')).toBeAttached();
+    await expect(shown.getByTestId('zt-export-save')).toHaveCount(0);
+    expect(new URL(shown.url()).hash).toBe('');
+    expect(await windowCount(serviceWorker, 'popup.html')).toBe(2);
+  });
+});
