@@ -507,5 +507,9 @@ async function start(): Promise<void> {
   });
 }
 
+// "Add a password" with this window open already changes only the hash. Load the page again to read it.
+window.addEventListener('hashchange', () => {
+  if (location.hash === '#password') location.reload();
+});
 void fitTranslatorWindow(SCREEN_WINDOWS['options.html'].width, SCREEN_WINDOWS['options.html'].height);
 void start();
