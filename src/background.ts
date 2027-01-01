@@ -862,11 +862,12 @@ export function createBackground(api: ChromeApi, now: () => number = () => Date.
       return;
     }
     if (open.url !== url) {
+      // A change of hash alone is a navigation inside the page: the page's
+      // `hashchange` listener loads it again. A reload here would start
+      // before that navigation commits, and load the page with no hash.
       await api.tabs.update(open.tabId, { url });
-    }
-    // Chrome does not load a page again for a change of hash alone, and the
-    // page reads its hash once, when it loads, then removes it.
-    if (open.url.split('#')[0] === url.split('#')[0] && (restart || url.includes('#'))) {
+    } else if (restart || url.includes('#')) {
+      // The page reads its hash once, when it loads, then removes it.
       await api.tabs.reload(open.tabId);
     }
     await api.windows.update(open.windowId, { focused: true, state: 'normal' });

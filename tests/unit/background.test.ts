@@ -1105,13 +1105,13 @@ describe('openScreen: every Translator screen in its one Translator window (Rest
     expect(w.chrome.windowsUpdated).toEqual([{ windowId: 1, updateInfo: FOCUS }]);
   });
 
-  it('points the open popup window at the new hash and loads it again, because the page reads its hash only when it loads', async () => {
+  it('points the open popup window at the new hash with no reload, because a reload would start before the hash commits and lose it', async () => {
     const w = world();
     await w.send({ type: 'openScreen', page: 'popup.html', hash: '#export' });
     expectOk(await w.send({ type: 'openScreen', page: 'popup.html', hash: '#import' }));
     expect(w.chrome.windowsCreated).toHaveLength(1);
     expect(w.chrome.tabsUpdated).toEqual([{ tabId: 101, url: `${POPUP}#import` }]);
-    expect(w.chrome.tabsReloaded).toEqual([101]);
+    expect(w.chrome.tabsReloaded).toEqual([]);
     expect(w.chrome.windowsUpdated).toEqual([{ windowId: 1, updateInfo: FOCUS }]);
   });
 

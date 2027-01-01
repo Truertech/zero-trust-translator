@@ -1482,6 +1482,11 @@ function route(): void {
   }
 }
 
+// Back up now or Import a backup with this window open already changes only the hash. Load the page again to read it.
+window.addEventListener('hashchange', () => {
+  if (location.hash === '#export' || location.hash === '#import') location.reload();
+});
+
 async function start(): Promise<void> {
   void fitTranslatorWindow(SCREEN_WINDOWS['popup.html'].width, SCREEN_WINDOWS['popup.html'].height);
   await refreshState();
