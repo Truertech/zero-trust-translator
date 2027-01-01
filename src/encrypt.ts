@@ -8,7 +8,7 @@
  * When the branch has a key this computer does not hold, the window shows
  * board F6: import the key file, or import a backup that has the key.
  */
-import { backupWarning, fileSizeLabel, keyFileImportForm, keyRow, mintNote, openPopupTab, readFileBase64, windowHeader, windowTitle } from './finance-ui';
+import { backupWarning, fileSizeLabel, keyFileImportForm, keyRow, mintNote, openPopupScreen, readFileBase64, windowHeader, windowTitle } from './finance-ui';
 import { FINANCE_PORT, type FinanceRequestView, type WindowFile } from './messages';
 import { RequestFailed, call, h } from './ui';
 
@@ -53,7 +53,7 @@ function renderNoKey(root: HTMLElement, requestId: string, request: EncryptView)
           h('span', {}, `${branch} already has key `, h('span', { testid: 'zt-encrypt-branch-key' }, key), '.'),
         ),
         keyFileImportForm(() => void load(root, requestId)),
-        h('button', { class: 'btn wide', type: 'button', testid: 'zt-encrypt-import-backup', onclick: () => openPopupTab('#import') }, 'Import a backup that has the key'),
+        h('button', { class: 'btn wide', type: 'button', testid: 'zt-encrypt-import-backup', onclick: () => openPopupScreen('#import') }, 'Import a backup that has the key'),
       ),
     ),
   );
@@ -118,7 +118,7 @@ function renderChoose(root: HTMLElement, requestId: string, request: EncryptView
         input,
         list,
         keyLine,
-        backupWarning(request.lastBackupAt, () => openPopupTab('#export')),
+        backupWarning(request.lastBackupAt, () => openPopupScreen('#export')),
         error,
         mintNote('The page gets the encrypted files only. File names are encrypted too.'),
       ),

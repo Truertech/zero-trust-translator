@@ -4,7 +4,7 @@
  * (boards F2, F5) and the key file import form (board F6).
  */
 import { BACKUP_REMINDER_DAYS, type FileKeyInfo } from './messages';
-import { RequestFailed, call, formatDate, h, svg } from './ui';
+import { RequestFailed, call, formatDate, h, openScreen, svg } from './ui';
 import { fromBase64, toBase64, type Bytes } from './vault';
 
 /** Saves bytes as a local file through a download link. No network: the URL is a `blob:` of this page. */
@@ -76,9 +76,9 @@ export function backupIsDue(lastBackupAt: string | null, now: number): boolean {
   return lastBackupAt === null || now - Date.parse(lastBackupAt) >= BACKUP_REMINDER_DAYS * 24 * 60 * 60 * 1000;
 }
 
-/** Opens the popup page in a tab at `hash`: `#export` (Export backup) or `#import` (Import). */
-export function openPopupTab(hash: '#export' | '#import'): void {
-  void chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html${hash}`) });
+/** Opens the popup page in its Translator window at `hash`: `#export` (Export backup) or `#import` (Import). */
+export function openPopupScreen(hash: '#export' | '#import'): void {
+  openScreen('popup.html', hash);
 }
 
 /** The amber warning box of boards F2 and F5. */

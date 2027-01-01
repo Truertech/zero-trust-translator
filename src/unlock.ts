@@ -1,11 +1,11 @@
 /**
- * The unlock tab. A Windows Hello or security key dialog closes the
- * popup when the popup loses focus. The service worker then opens this tab
- * with the same request (`?op=unlock&kind=platform`), and the admin finishes
- * the dialog here, in a page that keeps focus.
+ * The unlock window. A Windows Hello or security key dialog closes the
+ * popup when the popup loses focus. The service worker then opens this page
+ * in a Translator window with the same request (`?op=unlock&kind=platform`),
+ * and the admin finishes the dialog here, in a page that keeps focus.
  */
-import type { CeremonyOp, SecretMessage } from './messages';
-import { RequestFailed, call, ceremonyError, getState, h, newPasskey, passkeySecret, svg } from './ui';
+import { SCREEN_WINDOWS, type CeremonyOp, type SecretMessage } from './messages';
+import { RequestFailed, call, ceremonyError, fitTranslatorWindow, getState, h, newPasskey, passkeySecret, svg } from './ui';
 import type { PasskeyKind } from './vault';
 
 const TITLES: Record<CeremonyOp, string> = {
@@ -16,10 +16,10 @@ const TITLES: Record<CeremonyOp, string> = {
 };
 
 const DONE: Record<CeremonyOp, string> = {
-  unlock: 'Your list is unlocked. You can close this tab.',
+  unlock: 'Your list is unlocked. You can close this window.',
   check: 'Confirmed. Go back to the extension popup or the Security page.',
   setup: 'Added. Open the extension popup to finish setup.',
-  add: 'Added. You can close this tab.',
+  add: 'Added. You can close this window.',
 };
 
 function readRequest(): { op: CeremonyOp; kind: PasskeyKind } | null {
@@ -103,4 +103,5 @@ function render(): void {
   );
 }
 
+void fitTranslatorWindow(SCREEN_WINDOWS['unlock.html'].width, SCREEN_WINDOWS['unlock.html'].height);
 render();

@@ -1034,13 +1034,29 @@ describe('the ceremony port', () => {
     ['check', 'cross-platform'],
     ['setup', 'platform'],
     ['add', 'cross-platform'],
-  ])('a page that closes during a %s dialog for a %s key reopens it in unlock.html', (op, kind) => {
+  ])('a page that closes during a %s dialog for a %s key reopens it in unlock.html in a Translator window', async (op, kind) => {
     const w = world();
     const port = makePort(CEREMONY_PORT);
     w.bg.onCeremonyPort(port);
     port.post({ op, kind });
     port.disconnect();
-    expect(w.chrome.created).toEqual([`${EXTENSION_ORIGIN}unlock.html?op=${op}&kind=${kind}`]);
+    await vi.waitFor(() =>
+      expect(w.chrome.windowsCreated).toEqual([{ url: `${EXTENSION_ORIGIN}unlock.html?op=${op}&kind=${kind}`, type: 'popup', width: 380, height: 600 }]),
+    );
+  });
+
+  it('a later closed dialog uses the open unlock window: the same request loads again, another request replaces it (#4478)', async () => {
+    const w = world();
+    for (const [index, op] of ['unlock', 'unlock', 'check'].entries()) {
+      const port = makePort(CEREMONY_PORT);
+      w.bg.onCeremonyPort(port);
+      port.post({ op, kind: 'platform' });
+      port.disconnect();
+      await vi.waitFor(() => expect(w.chrome.windowsCreated.length + w.chrome.windowsUpdated.length).toBe(index + 1));
+    }
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+    expect(w.chrome.tabsReloaded).toEqual([101]);
+    expect(w.chrome.tabsUpdated).toEqual([{ tabId: 101, url: `${EXTENSION_ORIGIN}unlock.html?op=check&kind=platform` }]);
   });
 
   it.each([
@@ -1050,7 +1066,7 @@ describe('the ceremony port', () => {
     ['the op is unknown', CEREMONY_PORT, [{ op: 'export', kind: 'platform' }]],
     ['the kind is unknown', CEREMONY_PORT, [{ op: 'unlock', kind: 'hybrid' }]],
     ['no message came', CEREMONY_PORT, []],
-  ])('no tab opens when %s', (_label, name, messages) => {
+  ])('no window opens when %s', async (_label, name, messages) => {
     const w = world();
     const port = makePort(name);
     w.bg.onCeremonyPort(port);
@@ -1058,7 +1074,136 @@ describe('the ceremony port', () => {
       port.post(message);
     }
     port.disconnect();
-    expect(w.chrome.created).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(w.chrome.windowsCreated).toEqual([]);
+  });
+});
+
+describe('openScreen: every Translator screen in its one Translator window (RestoreMemberEngagement #4478)', () => {
+  const OPTIONS = `${EXTENSION_ORIGIN}options.html`;
+  const POPUP = `${EXTENSION_ORIGIN}popup.html`;
+  const FOCUS = { focused: true, state: 'normal' };
+
+  it.each([
+    ['options.html', undefined, OPTIONS, 800, 700],
+    ['options.html', '#password', `${OPTIONS}#password`, 800, 700],
+    ['popup.html', '#export', `${POPUP}#export`, 380, 600],
+    ['popup.html', '#import', `${POPUP}#import`, 380, 600],
+  ])('opens %s at %s in a new Translator window when none is open', async (page, hash, url, width, height) => {
+    const w = world();
+    expectOk(await w.send({ type: 'openScreen', page, hash }));
+    expect(w.chrome.windowsCreated).toEqual([{ url, type: 'popup', width, height }]);
+  });
+
+  it('brings the open window to the front when the same screen is asked for again, and keeps the page as it is', async () => {
+    const w = world();
+    await w.send({ type: 'openScreen', page: 'options.html' });
+    expectOk(await w.send({ type: 'openScreen', page: 'options.html' }));
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+    expect(w.chrome.tabsUpdated).toEqual([]);
+    expect(w.chrome.tabsReloaded).toEqual([]);
+    expect(w.chrome.windowsUpdated).toEqual([{ windowId: 1, updateInfo: FOCUS }]);
+  });
+
+  it('points the open popup window at the new hash and loads it again, because the page reads its hash only when it loads', async () => {
+    const w = world();
+    await w.send({ type: 'openScreen', page: 'popup.html', hash: '#export' });
+    expectOk(await w.send({ type: 'openScreen', page: 'popup.html', hash: '#import' }));
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+    expect(w.chrome.tabsUpdated).toEqual([{ tabId: 101, url: `${POPUP}#import` }]);
+    expect(w.chrome.tabsReloaded).toEqual([101]);
+    expect(w.chrome.windowsUpdated).toEqual([{ windowId: 1, updateInfo: FOCUS }]);
+  });
+
+  it('loads the screen again when the open window shows that hash already', async () => {
+    const w = world();
+    await w.send({ type: 'openScreen', page: 'options.html', hash: '#password' });
+    expectOk(await w.send({ type: 'openScreen', page: 'options.html', hash: '#password' }));
+    expect(w.chrome.tabsUpdated).toEqual([]);
+    expect(w.chrome.tabsReloaded).toEqual([101]);
+  });
+
+  it('points the open window at the page with no hash, which Chrome loads by itself', async () => {
+    const w = world();
+    await w.send({ type: 'openScreen', page: 'options.html', hash: '#password' });
+    expectOk(await w.send({ type: 'openScreen', page: 'options.html' }));
+    expect(w.chrome.tabsUpdated).toEqual([{ tabId: 101, url: OPTIONS }]);
+    expect(w.chrome.tabsReloaded).toEqual([]);
+  });
+
+  it('keeps one window for each page: the options window does not take the popup window', async () => {
+    const w = world();
+    await w.send({ type: 'openScreen', page: 'popup.html', hash: '#export' });
+    await w.send({ type: 'openScreen', page: 'options.html' });
+    expect(w.chrome.windowsCreated.map((x) => x.url)).toEqual([`${POPUP}#export`, OPTIONS]);
+    expect(w.chrome.tabsUpdated).toEqual([]);
+  });
+
+  it('opens a new window when the admin closed the last one', async () => {
+    const w = world();
+    await w.send({ type: 'openScreen', page: 'options.html' });
+    await w.chrome.api.windows.remove(1);
+    expectOk(await w.send({ type: 'openScreen', page: 'options.html' }));
+    expect(w.chrome.windowsCreated).toHaveLength(2);
+    expect(w.chrome.windowsUpdated).toEqual([]);
+  });
+
+  it.each([
+    ['a browser tab', 'normal'],
+    ['a window Chrome no longer knows', undefined],
+  ])('does not use the page when it is open in %s', async (_label, type) => {
+    const w = world();
+    if (type) w.chrome.windowTypes.set(7, type);
+    w.chrome.contexts.push({ tabId: 70, windowId: 7, documentUrl: OPTIONS });
+    expectOk(await w.send({ type: 'openScreen', page: 'options.html' }));
+    expect(w.chrome.windowsCreated).toEqual([{ url: OPTIONS, type: 'popup', width: 800, height: 700 }]);
+    expect(w.chrome.tabsUpdated).toEqual([]);
+  });
+
+  it.each([
+    ['a page whose name only starts with the same letters', `${EXTENSION_ORIGIN}popup.html.bak`],
+    ['a context with no document address', undefined],
+  ])('does not take %s', async (_label, documentUrl) => {
+    const w = world();
+    w.chrome.windowTypes.set(7, 'popup');
+    w.chrome.contexts.push({ tabId: 70, windowId: 7, documentUrl } as { tabId: number; windowId: number; documentUrl: string });
+    expectOk(await w.send({ type: 'openScreen', page: 'popup.html', hash: '#export' }));
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+    expect(w.chrome.tabsUpdated).toEqual([]);
+  });
+
+  it('answers with the failure when Chrome cannot open the window', async () => {
+    const w = world();
+    w.chrome.api.windows.create = async () => {
+      throw new Error('No window.');
+    };
+    expect(await w.send({ type: 'openScreen', page: 'options.html' })).toMatchObject({ ok: false });
+  });
+
+  it.each([
+    ['a page that is not a screen', { page: 'unlock.html' }],
+    ['a page from the object prototype', { page: '__proto__' }],
+    ['a hash of another page', { page: 'options.html', hash: '#export' }],
+    ['an unknown hash', { page: 'popup.html', hash: '#password' }],
+  ])('refuses %s as invalid and opens nothing', async (_label, fields) => {
+    const w = world();
+    expectError(await w.send({ type: 'openScreen', ...fields }), 'invalid');
+    expect(w.chrome.windowsCreated).toEqual([]);
+  });
+
+  it('refuses a content script: only the extension pages open screens', async () => {
+    const w = world();
+    expectError(await w.send({ type: 'openScreen', page: 'options.html' }, CONTENT_SENDER), 'forbidden');
+    expect(w.chrome.windowsCreated).toEqual([]);
+  });
+
+  it('opens one window when the gear is pressed twice fast, before the first request finds or creates it (#4478)', async () => {
+    const w = world();
+    const [a, b] = await Promise.all([w.send({ type: 'openScreen', page: 'options.html' }), w.send({ type: 'openScreen', page: 'options.html' })]);
+    expectOk(a);
+    expectOk(b);
+    expect(w.chrome.windowsCreated).toHaveLength(1);
+    expect(w.chrome.windowsUpdated).toEqual([{ windowId: 1, updateInfo: FOCUS }]);
   });
 });
 
@@ -1166,7 +1311,7 @@ describe('installBackground', () => {  it('registers the message, port and idle 
     chrome.connectListeners[0]!(port);
     port.post({ op: 'unlock', kind: 'platform' });
     port.disconnect();
-    expect(chrome.created).toEqual([`${EXTENSION_ORIGIN}unlock.html?op=unlock&kind=platform`]);
+    await vi.waitFor(() => expect(chrome.windowsCreated.map((x) => x.url)).toEqual([`${EXTENSION_ORIGIN}unlock.html?op=unlock&kind=platform`]));
 
     chrome.idleListeners[0]!('idle');
     await vi.waitFor(() => expect(chrome.session.data).toEqual({ [LOCK_REASON_KEY]: 'idle' }));

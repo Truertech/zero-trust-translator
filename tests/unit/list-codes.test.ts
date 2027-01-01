@@ -143,27 +143,49 @@ describe('zt:listCodes', () => {
     const result = await w.send<ListCodesResult>({ type: 'zt:listCodes' });
     expect(result).toEqual({ refused: 'locked' });
     expect(w.chrome.popupsOpened).toBe(0);
-    expect(w.chrome.created).toEqual([]);
+    expect(w.chrome.windowsCreated).toEqual([]);
   });
 
   it('zt:openUnlock opens the toolbar popup over the page', async () => {
     await lock(w);
     expect(await w.send({ type: 'zt:openUnlock' })).toEqual({ opened: true });
     expect(w.chrome.popupsOpened).toBe(1);
-    expect(w.chrome.created).toEqual([]);
+    expect(w.chrome.windowsCreated).toEqual([]);
   });
 
-  it('zt:openUnlock opens the popup page in a tab when Chrome cannot open the toolbar popup', async () => {
+  const POPUP_WINDOW = { url: `${EXTENSION_ORIGIN}popup.html`, type: 'popup', width: 380, height: 600 };
+
+  it('zt:openUnlock opens the popup page in a Translator window, not a tab, when Chrome cannot open the toolbar popup (#4478)', async () => {
     w.chrome.popupFails = true;
     expect(await w.send({ type: 'zt:openUnlock' })).toEqual({ opened: true });
     expect(w.chrome.popupsOpened).toBe(0);
-    expect(w.chrome.created).toContainEqual(expect.stringContaining('popup.html'));
+    expect(w.chrome.windowsCreated).toEqual([POPUP_WINDOW]);
   });
 
-  it('zt:openUnlock opens the popup page in a tab on a Chrome with no action.openPopup', async () => {
+  it('zt:openUnlock opens the popup page in a Translator window on a Chrome with no action.openPopup (#4478)', async () => {
     delete (w.chrome.api.action as { openPopup?: unknown }).openPopup;
     expect(await w.send({ type: 'zt:openUnlock' })).toEqual({ opened: true });
-    expect(w.chrome.created).toContainEqual(expect.stringContaining('popup.html'));
+    expect(w.chrome.windowsCreated).toEqual([POPUP_WINDOW]);
+  });
+
+  it('zt:openUnlock pressed again brings the open Translator window to the front, and opens no second window and no toolbar popup (#4478)', async () => {
+    w.chrome.popupFails = true;
+    await w.send({ type: 'zt:openUnlock' });
+    w.chrome.popupFails = false;
+    expect(await w.send({ type: 'zt:openUnlock' })).toEqual({ opened: true });
+    expect(w.chrome.windowsCreated).toEqual([POPUP_WINDOW]);
+    expect(w.chrome.popupsOpened).toBe(0);
+    expect(w.chrome.tabsUpdated).toEqual([]);
+    expect(w.chrome.tabsReloaded).toEqual([]);
+    expect(w.chrome.windowsUpdated).toEqual([{ windowId: 1, updateInfo: { focused: true, state: 'normal' } }]);
+  });
+
+  it('zt:openUnlock does not count the popup page in a browser tab as a Translator window (#4478)', async () => {
+    w.chrome.windowTypes.set(7, 'normal');
+    w.chrome.contexts.push({ tabId: 70, windowId: 7, documentUrl: `${EXTENSION_ORIGIN}popup.html` });
+    expect(await w.send({ type: 'zt:openUnlock' })).toEqual({ opened: true });
+    expect(w.chrome.popupsOpened).toBe(1);
+    expect(w.chrome.windowsUpdated).toEqual([]);
   });
 
   it('answers a content script the same as the popup: `zt:listCodes` bypasses the extension-page check', async () => {
@@ -210,7 +232,6 @@ describe('zt:encryptForSend', () => {
     expect(result).toEqual({ refused: 'locked' });
     expect(w.chrome.windowsCreated).toHaveLength(0);
     expect(w.chrome.popupsOpened).toBe(0);
-    expect(w.chrome.created).toEqual([]);
   });
 
   it('shows the Allow window the count of codes the list holds, not the count the page claims', async () => {

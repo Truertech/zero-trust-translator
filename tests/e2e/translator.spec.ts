@@ -404,7 +404,7 @@ test.describe('send batch', () => {
 
     expect(result).toEqual({ refused: 'locked' });
     // The locked refusal opens nothing by itself: no Allow window and no
-    // unlock tab. The page asks for the unlock popup with zt:openUnlock.
+    // unlock window. The page asks for the unlock popup with zt:openUnlock.
     await page.waitForTimeout(500);
     expect(context.pages().length).toBe(pagesBefore);
   });

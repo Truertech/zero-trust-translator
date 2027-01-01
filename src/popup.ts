@@ -8,7 +8,7 @@ import { consentChanges, countMatches, isBackupText, nbIdChanges, type CsvPrevie
 import { consentLabel } from './consent';
 import { FILL_FIELDS, FILL_FIELD_LABELS, filledFileName, type FillCounts, type FillField, type FillResult } from './fill-names';
 import { backupIsDue, backupWarning, cardRow, infoCard, keyFileImportForm, mintNote, saveBytes, windowHeader } from './finance-ui';
-import { PASSWORD_LOCKOUT_MS, type FileKeyInfo, type SecretMessage, type StateView } from './messages';
+import { PASSWORD_LOCKOUT_MS, SCREEN_WINDOWS, type FileKeyInfo, type SecretMessage, type StateView } from './messages';
 import { passwordForm } from './password-form';
 import { searchPeople } from './store';
 import { DETAIL_FIELDS, nbIdOf, type DetailField, type PersonKind, type PersonRecord, usernameKey } from './types';
@@ -20,6 +20,7 @@ import {
   ceremonyError,
   checkIsRecent,
   exportRedrawNeeded,
+  fitTranslatorWindow,
   formatDate,
   getState,
   h,
@@ -29,6 +30,7 @@ import {
   minutesAgo,
   pageLink,
   newPasskey,
+  openScreen,
   passkeySecret,
   passkeys,
   peopleLabel,
@@ -513,7 +515,7 @@ async function showMain(): Promise<void> {
 }
 
 function settingsButton(): HTMLElement {
-  return h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Security settings', testid: 'zt-settings', onclick: () => void chrome.runtime.openOptionsPage() }, svg('gear', 18));
+  return h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Security settings', testid: 'zt-settings', onclick: () => openScreen('options.html') }, svg('gear', 18));
 }
 
 function lockButton(): HTMLElement {
@@ -1167,7 +1169,7 @@ chrome.storage.local.onChanged.addListener(() => {
 
 function addPassword(event: Event): void {
   event.preventDefault();
-  void chrome.tabs.create({ url: chrome.runtime.getURL('options.html#password') });
+  openScreen('options.html', '#password');
 }
 
 function showExport(): void {
@@ -1481,6 +1483,7 @@ function route(): void {
 }
 
 async function start(): Promise<void> {
+  void fitTranslatorWindow(SCREEN_WINDOWS['popup.html'].width, SCREEN_WINDOWS['popup.html'].height);
   await refreshState();
   route();
 }

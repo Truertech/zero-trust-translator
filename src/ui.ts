@@ -1,10 +1,21 @@
 /**
  * Small DOM helpers shared by the popup, the options page and the unlock
- * tab. Every text goes in with `textContent`; only the static icon
+ * window. Every text goes in with `textContent`; only the static icon
  * markup of `icons.ts` goes in as HTML.
  */
 import { icon, type IconName } from './icons';
-import { CEREMONY_PORT, CHECK_WINDOW_MS, send, type CeremonyOp, type MethodView, type Response, type SecretMessage, type StateView } from './messages';
+import {
+  CEREMONY_PORT,
+  CHECK_WINDOW_MS,
+  send,
+  type CeremonyOp,
+  type MethodView,
+  type Response,
+  type ScreenHash,
+  type ScreenPage,
+  type SecretMessage,
+  type StateView,
+} from './messages';
 import type { PasskeyKind } from './vault';
 import { NO_PRF_MESSAGE, NoPrfError, assertPasskey, registerPasskey, type RegisteredPasskey } from './webauthn';
 
@@ -272,6 +283,33 @@ export class RequestFailed extends Error {
 
 export async function getState(): Promise<StateView> {
   return (await call<{ state: StateView }>({ type: 'getState' })).state;
+}
+
+/**
+ * Opens a Translator screen in its one Translator window, never in a
+ * browser tab (RestoreMemberEngagement #4478). The service worker finds the
+ * window, so a second click brings the same window to the front.
+ */
+export function openScreen(page: ScreenPage, hash?: ScreenHash): void {
+  void send({ type: 'openScreen', page, hash });
+}
+
+/**
+ * Makes the inside of a Translator window `width` by `height` pixels, the
+ * size the page is drawn for, so no scroll bar shows. Chrome counts the
+ * window frame in the size it opens a window at. It does nothing in the
+ * toolbar popup or in a browser tab.
+ */
+export async function fitTranslatorWindow(width: number, height: number): Promise<void> {
+  try {
+    const win = await chrome.windows.getCurrent();
+    const dw = width - window.innerWidth;
+    const dh = height - window.innerHeight;
+    if (win.type !== 'popup' || win.id === undefined || (dw === 0 && dh === 0)) return;
+    await chrome.windows.update(win.id, { width: (win.width ?? width) + dw, height: (win.height ?? height) + dh });
+  } catch {
+    // The window keeps the size it opened at.
+  }
 }
 
 /** Saves text as a local file through a download link. No network: the URL is a `blob:` of this page. */

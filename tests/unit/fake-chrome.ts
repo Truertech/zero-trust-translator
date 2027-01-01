@@ -2,7 +2,8 @@
  * An in-memory stand-in for the part of the `chrome` API that the service
  * worker (`src/background.ts`) uses, for the unit tests only. It records
  * every call the tests assert on: the session access level, the idle
- * detection interval, the refresh messages sent to tabs and the tabs opened.
+ * detection interval, the refresh messages sent to tabs and the windows
+ * opened.
  *
  * `get` and `set` copy every value, as the real API does (it serialises
  * every value), so a test never shares an object with the worker.
@@ -90,13 +91,23 @@ export class FakeChrome {
   readonly idleIntervals: number[] = [];
   /** Every `tabs.sendMessage` call, including the one that rejects. */
   readonly sent: { tabId: number; message: unknown }[] = [];
-  readonly created: string[] = [];
+  /**
+   * The open extension pages, as `runtime.getContexts` lists them. Each
+   * `windows.create` adds one, in a `popup` window.
+   */
+  contexts: { tabId: number; windowId: number; documentUrl: string }[] = [];
+  /** The type of each window by id: `popup` is a Translator window, `normal` a browser window. */
+  readonly windowTypes = new Map<number, string>();
+  /** Every `tabs.update` call (a Translator window pointed at another screen). */
+  readonly tabsUpdated: { tabId: number; url: string }[] = [];
+  /** Every `tabs.reload` call. */
+  readonly tabsReloaded: number[] = [];
   /** Tab 3 has no id, as a devtools window can have. */
   tabs: { id?: number }[] = [{ id: 1 }, { id: TAB_WITHOUT_CONTENT_SCRIPT }, {}];
   messageListeners: MessageListener[] = [];
   connectListeners: ((port: FakePort) => void)[] = [];
   idleListeners: ((state: string) => void)[] = [];
-  /** Every `windows.create` call (the Allow window). */
+  /** Every `windows.create` call: the Allow, finance and Translator windows. */
   readonly windowsCreated: { url: string; width: number; height: number }[] = [];
   /** How many times the toolbar popup was opened. */
   popupsOpened = 0;
@@ -134,6 +145,7 @@ export class FakeChrome {
       getManifest: () => ({ version: '1.0.0', content_scripts: [{ matches: ['https://app.example.org/*'], js: ['content.js'] }] }),
       onMessage: { addListener: (fn) => void this.messageListeners.push(fn) },
       onConnect: { addListener: (fn) => void this.connectListeners.push(fn as (port: FakePort) => void) },
+      getContexts: async () => structuredClone(this.contexts),
       requestUpdateCheck: async () => {
         if (this.updateCheck instanceof Error) {
           throw this.updateCheck;
@@ -172,9 +184,14 @@ export class FakeChrome {
         }
         return undefined;
       },
-      create: async (properties: { url: string }) => {
-        this.created.push(properties.url);
+      update: async (tabId: number, properties: { url: string }) => {
+        this.tabsUpdated.push({ tabId, url: properties.url });
+        const context = this.contexts.find((c) => c.tabId === tabId);
+        if (context) context.documentUrl = properties.url;
         return {};
+      },
+      reload: async (tabId: number) => {
+        this.tabsReloaded.push(tabId);
       },
     },
     action: {
@@ -189,15 +206,23 @@ export class FakeChrome {
       create: async (createData: { url: string; type: 'popup'; width: number; height: number }) => {
         this.windowsCreated.push(createData);
         const id = this.nextWindowId++;
+        this.windowTypes.set(id, createData.type);
+        this.contexts.push({ tabId: 100 + id, windowId: id, documentUrl: createData.url });
         if (this.holdCreate) await new Promise<void>((resolve) => this.heldCreates.push(resolve));
         return { id };
       },
       remove: async (windowId: number) => {
         this.windowsRemoved.push(windowId);
+        this.contexts = this.contexts.filter((c) => c.windowId !== windowId);
       },
       update: async (windowId: number, updateInfo: object) => {
         this.windowsUpdated.push({ windowId, updateInfo });
         return {};
+      },
+      get: async (windowId: number) => {
+        const type = this.windowTypes.get(windowId);
+        if (type === undefined) throw new Error(`No window with id: ${windowId}.`);
+        return { type };
       },
       onRemoved: { addListener: (fn) => void this.windowRemovedListeners.push(fn) },
     },
